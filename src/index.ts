@@ -15,7 +15,12 @@ export interface Config {
   outputDir?: string;
   slice?: { threshold?: number; minFound?: number; window?: number };
   extractive?: { discussionMaxCues?: number; minFound?: number; window?: number };
-  local?: { endpoint?: string; model?: string; temperature?: number; maxTokens?: number; timeoutMs?: number };
+  local?: { endpoint?: string; model?: string; temperature?: number; maxTokens?: number; timeoutMs?: number; apiKey?: string };
+  server?: {
+    apiKeys?: string[]; // accepted X-API-Key values (multiple = zero-downtime rotation)
+    requireApiKey?: boolean; // true: /api/* 401s without a key (tunnel exposure); false: key optional (LAN)
+    logDir?: string; // where server.jsonl goes (default "logs")
+  };
 }
 
 export function makeEngine(config: Config): ExtractionEngine {

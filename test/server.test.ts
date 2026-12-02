@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
   handleExtract,
   parseAgenda,
@@ -7,8 +8,46 @@ import {
   normalizeAgenda,
   pointerOfRow,
   fillAgendaRow,
+  checkApiKey,
+  handler,
   ApiError,
 } from "../server.ts";
+import type { Config } from "../src/index.ts";
+
+// Minimal fakes for calling the HTTP handler in-process (no real sockets).
+function fakeReq(
+  method: string,
+  url: string,
+  body?: string,
+  headers: Record<string, string> = {},
+): unknown {
+  const req = new EventEmitter() as Record<string, unknown> & { emit: (ev: string, ...args: unknown[]) => boolean };
+  req.method = method;
+  req.url = url;
+  req.headers = headers;
+  setTimeout(() => {
+    if (body !== undefined) req.emit("data", Buffer.from(body));
+    req.emit("end");
+  }, 0);
+  return req;
+}
+
+function fakeRes(): { res: unknown; result: { status: number; headers: Record<string, string>; body: string } } {
+  const result = { status: 0, headers: {} as Record<string, string>, body: "" };
+  const res = {
+    setHeader: (k: string, v: string) => {
+      result.headers[k.toLowerCase()] = v;
+    },
+    writeHead: (status: number, headers: Record<string, string> = {}) => {
+      result.status = status;
+      for (const [k, v] of Object.entries(headers)) result.headers[k.toLowerCase()] = String(v);
+    },
+    end: (b?: string) => {
+      result.body = b ?? "";
+    },
+  };
+  return { res, result };
+}
 
 const VTT = `WEBVTT
 
@@ -148,6 +187,64 @@ test("pointerOfRow recognizes the pointer column case-insensitively", () => {
   assert.equal(pointerOfRow({ Agenda_Head: "  X  " }), "X");
   assert.equal(pointerOfRow({ id: 5, title: "Y" }), "Y");
   assert.equal(pointerOfRow({ id: 5 }), "");
+});
+
+// ---- API-key auth ------------------------------------------------------------
+
+function keyReq(headers: Record<string, string> = {}) {
+  return fakeReq("POST", "/api/v1/minutes", JSON.stringify({ transcript: VTT, agenda: ["A"], engine: "extractive" }), headers);
+}
+
+test("checkApiKey returns ok / missing / invalid", () => {
+  const config: Config = { server: { apiKeys: ["secret"] } };
+  assert.equal(checkApiKey(fakeReq("POST", "/x", undefined, { "x-api-key": "secret" }) as never, config), "ok");
+  assert.equal(checkApiKey(fakeReq("POST", "/x", undefined, { "x-api-key": "other" }) as never, config), "invalid");
+  assert.equal(checkApiKey(fakeReq("POST", "/x") as never, config), "missing");
+  // no apiKeys configured: anything sent is invalid, absent is missing
+  assert.equal(checkApiKey(fakeReq("POST", "/x", undefined, { "x-api-key": "x" }) as never, {}), "invalid");
+  assert.equal(checkApiKey(fakeReq("POST", "/x") as never, {}), "missing");
+});
+
+test("handler: requireApiKey=true with no key -> 401 UNAUTHORIZED envelope", async () => {
+  const config: Config = { server: { apiKeys: ["secret"], requireApiKey: true } };
+  const { res, result } = fakeRes();
+  await handler(keyReq() as never, res as never, config);
+  assert.equal(result.status, 401);
+  const body = JSON.parse(result.body);
+  assert.equal(body.status, "error");
+  assert.equal(typeof body.requestId, "string");
+  assert.ok(body.requestId.length > 0);
+  assert.deepEqual(body.error, { code: "UNAUTHORIZED", message: "A valid X-API-Key is required." });
+});
+
+test("handler: wrong key -> 401 even when auth is not required", async () => {
+  const config: Config = { server: { apiKeys: ["secret"], requireApiKey: false } };
+  const { res, result } = fakeRes();
+  await handler(keyReq({ "x-api-key": "WRONG" }) as never, res as never, config);
+  assert.equal(result.status, 401);
+  assert.equal(JSON.parse(result.body).error.code, "UNAUTHORIZED");
+});
+
+test("handler: requireApiKey=false with no key -> passes (200)", async () => {
+  const config: Config = { server: { apiKeys: ["secret"], requireApiKey: false }, engine: "extractive" };
+  const { res, result } = fakeRes();
+  await handler(keyReq() as never, res as never, config);
+  assert.equal(result.status, 200);
+});
+
+test("handler: right key -> passes (200)", async () => {
+  const config: Config = { server: { apiKeys: ["secret"], requireApiKey: true }, engine: "extractive" };
+  const { res, result } = fakeRes();
+  await handler(keyReq({ "x-api-key": "secret" }) as never, res as never, config);
+  assert.equal(result.status, 200);
+});
+
+test("handler: the web page stays open without a key", async () => {
+  const config: Config = { server: { apiKeys: ["secret"], requireApiKey: true } };
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/") as never, res as never, config);
+  assert.equal(result.status, 200);
+  assert.ok(result.body.includes("<!doctype html") || result.body.includes("<html"));
 });
 
 test("fillAgendaRow fills the ERP columns, adds error when present, keeps keys", () => {

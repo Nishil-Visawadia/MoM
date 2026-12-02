@@ -14,6 +14,7 @@
 // No npm dependencies.
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -269,6 +270,35 @@ export async function handleMinutesV1(
 }
 
 // ---------------------------------------------------------------------------
+// API-key auth
+// ---------------------------------------------------------------------------
+
+/**
+ * Classify the caller's X-API-Key against the configured keys.
+ *  "missing"  — no header at all (allowed when auth is not required: LAN mode)
+ *  "invalid"  — a header was sent but is not one of the configured keys
+ *               (ALWAYS rejected: a wrong key is a typo or an attacker,
+ *                never a legitimate no-auth LAN call)
+ *  "ok"       — the header matches one of config.server.apiKeys
+ * Comparison is constant-time (timingSafeEqual) so the key can't be probed byte by byte.
+ */
+export function checkApiKey(req: IncomingMessage, config: Config): "ok" | "missing" | "invalid" {
+  const header = req.headers["x-api-key"];
+  const provided = Array.isArray(header) ? header[0] : header;
+  if (provided === undefined || provided === "") return "missing";
+  const keys = config.server?.apiKeys ?? [];
+  const given = Buffer.from(provided, "utf8");
+  for (const k of keys) {
+    const expect = Buffer.from(k, "utf8");
+    if (given.length === expect.length && timingSafeEqual(given, expect)) return "ok";
+  }
+  return "invalid";
+}
+
+/** /api/* paths that stay public even when requireApiKey is on (the docs). */
+const PUBLIC_API_PATHS = ["/api/docs", "/swagger.json"];
+
+// ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
 
@@ -281,17 +311,19 @@ function sendJson(res: ServerResponse, status: number, obj: unknown): void {
   res.end(body);
 }
 
+/** Every non-2xx body: { status: "error", requestId, error: { code, message, details? } }. */
 function sendError(res: ServerResponse, err: unknown): void {
+  const envelope = (code: string, message: string, details?: string[]): Record<string, unknown> => ({
+    status: "error",
+    requestId: randomUUID(),
+    error: { code, message, ...(details?.length ? { details } : {}) },
+  });
   if (err instanceof ApiError) {
-    const payload: Record<string, unknown> = {
-      error: { code: err.code, message: err.message },
-    };
-    if (err.details?.length) payload.error.details = err.details;
-    sendJson(res, err.status, payload);
+    sendJson(res, err.status, envelope(err.code, err.message, err.details));
     return;
   }
   console.error("unhandled server error:", err);
-  sendJson(res, 500, { error: { code: "INTERNAL", message: "Internal server error." } });
+  sendJson(res, 500, envelope("INTERNAL", "Internal server error."));
 }
 
 function readBody(req: IncomingMessage): Promise<string> {
@@ -319,10 +351,10 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-export async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
+export async function handler(req: IncomingMessage, res: ServerResponse, config: Config = loadConfig()): Promise<void> {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Request-Id");
 
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -331,6 +363,16 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       res.writeHead(204);
       res.end();
       return;
+    }
+
+    // Auth gate: every /api/* route (except the public docs) checks X-API-Key.
+    // A WRONG key is always 401 (it's a typo or an attack); a MISSING key is
+    // only 401 when requireApiKey is on (tunnel exposure; the LAN stays open).
+    if (path.startsWith("/api") && !PUBLIC_API_PATHS.includes(path)) {
+      const verdict = checkApiKey(req, config);
+      if (verdict === "invalid" || (verdict === "missing" && config.server?.requireApiKey)) {
+        throw new ApiError(401, "UNAUTHORIZED", "A valid X-API-Key is required.");
+      }
     }
 
     if (req.method === "GET" && (path === "/" || path === "/index.html")) {
@@ -356,7 +398,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       const onClose = () => ac.abort();
       req.on("close", onClose);
       try {
-        sendJson(res, 200, await handleMinutesV1(body, loadConfig(), ac.signal));
+        sendJson(res, 200, await handleMinutesV1(body, config, ac.signal));
       } finally {
         req.off("close", onClose);
       }
@@ -369,7 +411,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse): Promis
       }
       const body = (await parseJsonBody(req)) as ExtractRequest;
       try {
-        sendJson(res, 200, await handleExtract(body, loadConfig()));
+        sendJson(res, 200, await handleExtract(body, config));
       } catch (err) {
         sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
