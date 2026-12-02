@@ -1,0 +1,12 @@
+{
+  "name": "mom-extractor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Extract Discussion / Decision / Responsibility per agenda item from a meeting transcript + agenda list",
+  "scripts": {
+    "extract": "node cli.ts",
+    "eval": "node eval/run.ts",
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}

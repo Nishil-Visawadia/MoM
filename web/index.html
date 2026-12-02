@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MoM Minutes Generator</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --ink: #1b1f24; --muted: #5b6470;
+    --line: #dfe3e8; --accent: #1a63d6; --accent-ink: #ffffff;
+    --ok: #1a7f4b; --err: #b42318; --chip: #eef2f7;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --panel: #1d2129; --ink: #e7ebf0; --muted: #98a2b0;
+      --line: #333a45; --accent: #4c8dff; --accent-ink: #04121f;
+      --ok: #46c07a; --err: #ff7a6e; --chip: #262c36;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  header { padding: 20px 24px 8px; max-width: 1200px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0; max-width: 70ch; }
+  main {
+    display: grid; grid-template-columns: 380px 1fr; gap: 16px;
+    padding: 12px 24px 40px; max-width: 1200px; margin: 0 auto;
+  }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px;
+  }
+  .panel h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 14px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 0 0 14px; }
+  input[type="file"], input[type="text"], select, textarea {
+    display: block; width: 100%; margin-top: 6px; padding: 8px 10px;
+    font: inherit; color: var(--ink); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 7px;
+  }
+  textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .row .full { grid-column: 1 / -1; }
+  button#go {
+    width: 100%; margin-top: 6px; padding: 11px 14px; font: inherit; font-weight: 700;
+    color: var(--accent-ink); background: var(--accent); border: 0; border-radius: 8px; cursor: pointer;
+  }
+  button#go:disabled { opacity: .6; cursor: progress; }
+  .status { font-size: 13px; color: var(--muted); min-height: 1.2em; margin: 10px 0 0; }
+  .error { display: none; background: color-mix(in srgb, var(--err) 12%, transparent);
+    border: 1px solid var(--err); color: var(--err); border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; font-size: 14px; }
+  .item { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+  .item h3 { font-size: 14px; margin: 0 0 8px; display: flex; gap: 8px; align-items: baseline; }
+  .item .num { color: var(--muted); font-weight: 600; }
+  .item dl { margin: 0; display: grid; grid-template-columns: 96px 1fr; gap: 4px 12px; }
+  .item dt { font-weight: 700; font-size: 13px; color: var(--muted); }
+  .item dd { margin: 0; font-size: 14px; }
+  .item dd.none { color: var(--muted); font-style: italic; }
+  .item .ierr { margin-top: 8px; font-size: 12px; color: var(--err); }
+  .docwrap { margin-top: 16px; }
+  .doctitle { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+  .doctitle a, .doctitle button {
+    color: var(--accent); text-decoration: none; font-weight: 700; font: inherit; font-size: 12px;
+    background: none; border: 0; cursor: pointer; padding: 0;
+  }
+  .doctitle a:hover, .doctitle button:hover { text-decoration: underline; }
+  iframe {
+    width: 100%; height: 420px; border: 1px solid var(--line); border-radius: 8px;
+    background: #fff; color: #111;
+  }
+  .empty { color: var(--muted); font-size: 14px; text-align: center; padding: 40px 10px; }
+  .docs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 1100px) { .docs { grid-template-columns: 1fr; } }
+  pre#rawJson {
+    margin: 8px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto;
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+    font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word;
+  }
+  details.raw { margin-top: 16px; font-size: 13px; font-weight: 700; color: var(--muted); }
+  details.raw summary { cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MoM Minutes Generator</h1>
+  <p class="sub">Upload a meeting transcript (VTT) and its agenda — an ERP <strong>CSV</strong>
+    (<code>id, agenda_head, …</code>), a JSON file, or one title per line — to extract per-item
+    <strong>Discussion / Decision / Responsibility</strong> and a polished minutes document.
+    The server API is <code>POST /api/v1/minutes</code>; the raw JSON response is shown below the
+    results. Optionally upload the true minutes to compare side by side.</p>
+</header>
+<main>
+  <section class="panel" aria-labelledby="inputs-h">
+    <h2 id="inputs-h">Inputs</h2>
+
+    <label>Transcript (VTT)
+      <input type="file" id="vtt" accept=".vtt,text/vtt">
+    </label>
+
+    <label>Agenda (ERP CSV, JSON, or one title per line)
+      <input type="file" id="agendaFile" accept=".json,.csv,.txt,application/json,text/csv,text/plain">
+      <textarea id="agenda" rows="6" spellcheck="false" placeholder='["Faculty Accolades", "GDPI (APG)"]&#10;—or—&#10;Faculty Accolades&#10;GDPI (APG)'></textarea>
+    </label>
+
+    <label>Meeting date (optional, e.g. 2026-11-26)
+      <input type="text" id="meetingDate" placeholder="from your ERP system" spellcheck="false">
+    </label>
+
+    <label>True minutes (optional, for comparison)
+      <input type="file" id="minutesFile" accept=".doc,.html,.htm,.txt">
+    </label>
+
+    <div class="row">
+      <label>Engine
+        <select id="engine">
+          <option value="local">local (LLM)</option>
+          <option value="extractive">extractive (no model)</option>
+        </select>
+      </label>
+      <label>Model
+        <input type="text" id="model" placeholder="from config" spellcheck="false">
+      </label>
+      <label class="full">Endpoint
+        <input type="text" id="endpoint" placeholder="from config" spellcheck="false">
+      </label>
+    </div>
+
+    <button id="go" type="button">Generate minutes</button>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="panel" aria-labelledby="results-h">
+    <h2 id="results-h">Results</h2>
+    <div id="error" class="error" role="alert"></div>
+    <div id="items"><div class="empty">Results appear here after you generate the minutes.</div></div>
+    <details id="raw" class="raw" hidden>
+      <summary>API response (JSON) — <button id="copyJson" type="button" style="font-weight:400">copy</button> · <a id="dlJson" href="#">download</a></summary>
+      <pre id="rawJson"></pre>
+    </details>
+    <div id="docs" class="docs" hidden>
+      <div class="docwrap">
+        <div class="doctitle"><span>Generated minutes</span><a id="download" href="#" download="minutes.doc">Download .doc</a></div>
+        <iframe id="genDoc" sandbox="" title="Generated minutes preview"></iframe>
+      </div>
+      <div class="docwrap" id="goldWrap">
+        <div class="doctitle"><span>Uploaded minutes (gold)</span></div>
+        <iframe id="goldDoc" sandbox="" title="Uploaded minutes preview"></iframe>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var vttText = "", minutesText = "";
+  var agendaRows = null; // ERP row objects when a CSV was loaded; null = free text in the box
+
+  var $ = function (id) { return document.getElementById(id); };
+  var vtt = $("vtt"), agendaFile = $("agendaFile"), minutesFile = $("minutesFile");
+  var agenda = $("agenda"), engine = $("engine"), model = $("model"), endpoint = $("endpoint");
+  var meetingDate = $("meetingDate");
+  var go = $("go"), status = $("status"), errBox = $("error"), itemsBox = $("items");
+  var docs = $("docs"), goldWrap = $("goldWrap"), genDoc = $("goldDoc"), goldDocIframe = $("goldDoc"), download = $("download");
+  var raw = $("raw"), rawJson = $("rawJson"), copyJson = $("copyJson"), dlJson = $("dlJson");
+
+  function readText(file) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onload = function () { resolve(String(r.result)); };
+      r.onerror = function () { reject(r.error || new Error("read failed")); };
+      r.readAsText(file);
+    });
+  }
+
+  // ---- tiny RFC-4180-ish CSV parser (mirrors src/csv.ts) -------------------
+  function parseCsv(text) {
+    var s = text.replace(/^﻿/, ""), rows = [], row = [], field = "", q = false;
+    for (var i = 0; i < s.length; i++) {
+      var c = s[i];
+      if (q) {
+        if (c === '"') { if (s[i + 1] === '"') { field += '"'; i++; } else { q = false; } }
+        else field += c;
+      } else if (c === '"' && field.trim() === "") q = true;
+      else if (c === ",") { row.push(field); field = ""; }
+      else if (c === "\n" || c === "\r") {
+        if (c === "\r" && s[i + 1] === "\n") i++;
+        row.push(field); field = ""; rows.push(row); row = [];
+      } else field += c;
+    }
+    if (field !== "" || row.length) { row.push(field); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (v) { return v.trim() !== ""; }); });
+  }
+  function csvToRows(text) {
+    var rows = parseCsv(text);
+    if (rows.length < 2) return [];
+    var header = rows[0].map(function (h) { return h.trim(); });
+    return rows.slice(1).map(function (r) {
+      var o = {};
+      header.forEach(function (h, i) { if (h) o[h] = (r[i] || "").trim(); });
+      return o;
+    });
+  }
+
+  vtt.addEventListener("change", function () {
+    if (vtt.files && vtt.files[0]) readText(vtt.files[0]).then(function (t) { vttText = t; });
+  });
+  agendaFile.addEventListener("change", function () {
+    if (!agendaFile.files || !agendaFile.files[0]) return;
+    var f = agendaFile.files[0];
+    readText(f).then(function (t) {
+      if (/\.csv$/i.test(f.name) || /agenda[_\s-]*head/i.test(t.split(/\r?\n/, 1)[0] || "")) {
+        var rows = csvToRows(t);
+        if (rows.length) {
+          agendaRows = rows;
+          agenda.value = rows.map(function (r) { return r.agenda_head; }).join("\n");
+          agenda.placeholder = "CSV loaded — " + rows.length + " agenda rows (agenda_head shown; edit to override)";
+          return;
+        }
+      }
+      agendaRows = null;
+      agenda.value = t;
+    });
+  });
+  // Editing the box by hand drops the CSV rows and uses the text as-is.
+  agenda.addEventListener("input", function () { agendaRows = null; });
+  minutesFile.addEventListener("change", function () {
+    if (minutesFile.files && minutesFile.files[0]) readText(minutesFile.files[0]).then(function (t) { minutesText = t; });
+  });
+
+  function esc(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function keyVal(row, names) {
+    for (var k in row) {
+      var lk = k.toLowerCase();
+      for (var i = 0; i < names.length; i++) if (lk === names[i]) return row[k];
+    }
+    return "";
+  }
+
+  function field(label, value) {
+    var none = !value || value === "Not defined";
+    return '<dt>' + label + '</dt><dd class="' + (none ? "none" : "") + '">' + esc(value || "Not defined") + '</dd>';
+  }
+
+  function renderItems(rows) {
+    if (!rows || !rows.length) { itemsBox.innerHTML = '<div class="empty">No items returned.</div>'; return; }
+    var html = "";
+    rows.forEach(function (r, i) {
+      html += '<div class="item"><h3><span class="num">' + (i + 1) + '.</span> ' + esc(keyVal(r, ["agenda_head", "pointer", "title"])) + '</h3><dl>' +
+        field("Discussion", keyVal(r, ["discussions", "discussion"])) +
+        field("Decision", keyVal(r, ["decision"])) +
+        field("Responsibility", keyVal(r, ["responsibility"])) +
+        '</dl>' + (r.error ? '<div class="ierr">error: ' + esc(r.error) + '</div>' : '') + '</div>';
+    });
+    itemsBox.innerHTML = html;
+  }
+
+  function setStatus(msg) { status.textContent = msg; }
+
+  go.addEventListener("click", function () {
+    errBox.style.display = "none";
+    go.disabled = true;
+    setStatus("Generating… (the local LLM can take a minute or two)");
+    var payload = { transcript: vttText, agenda: agendaRows ? agendaRows : agenda.value, engine: engine.value };
+    if (meetingDate.value.trim()) payload.meetingDate = meetingDate.value.trim();
+    if (model.value.trim()) payload.model = model.value.trim();
+    if (endpoint.value.trim()) payload.endpoint = endpoint.value.trim();
+
+    fetch("/api/v1/minutes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (resp) {
+        if (!resp.ok) {
+          var e = resp.j && resp.j.error;
+          throw new Error((e ? (e.message || e.code) : "HTTP " + resp.j) + (e && e.details ? " — " + e.details.join("; ") : ""));
+        }
+        var data = resp.j;
+        renderItems(data.agenda);
+        genDoc.srcdoc = data.minutesDoc;
+        download.href = URL.createObjectURL(new Blob([data.minutesDoc], { type: "text/html" }));
+        rawJson.textContent = JSON.stringify(data, null, 2);
+        dlJson.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+        raw.hidden = false;
+        if (minutesText.trim()) {
+          goldWrap.hidden = false;
+          goldDocIframe.srcdoc = minutesText;
+        } else {
+          goldWrap.hidden = true;
+        }
+        docs.hidden = false;
+        var n = data.agenda.length;
+        setStatus("Done — " + n + " agenda item" + (n === 1 ? "" : "s") + " (" + data.engine + " engine).");
+      })
+      .catch(function (e) {
+        errBox.textContent = String(e.message || e);
+        errBox.style.display = "block";
+        setStatus("Failed.");
+      })
+      .finally(function () { go.disabled = false; });
+  });
+
+  copyJson.addEventListener("click", function () {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(rawJson.textContent);
+      copyJson.textContent = "copied";
+      setTimeout(function () { copyJson.textContent = "copy"; }, 1500);
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "engine": "local",
+  "inputDir": ".",
+  "outputDir": "out",
+  "slice": { "threshold": 0.4, "window": 3 },
+  "extractive": { "discussionMaxCues": 4 },
+  "local": {
+    "endpoint": "http://192.168.1.16:11434/v1",
+    "model": "qwen3.8:27b-q8_0",
+    "temperature": 0,
+    "maxTokens": 32768,
+    "timeoutMs": 1800000
+  }
+}
