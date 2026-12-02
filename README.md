@@ -287,13 +287,13 @@ engine; see results below.
 ## Phase 2 results (local LLM — `qwen3.8:27b-q8_0`, a reasoning model)
 
 Scored against all three polished minutes. The eval now covers 2025-12-24, 2026-01-07, and
-2026-10-03 (whose agenda is read from its `Agenda ….doc` when no `agenda.json` is present).
+2026-03-10 (whose agenda is read from its `Agenda ….doc` when no `agenda.json` is present).
 
 | meeting    | items | located | resp match | resp recall (assigned) | decision J | discussion J |
 |------------|-------|---------|-----------|------------------------|------------|--------------|
 | 2025-12-24 | 4     | 100%    | 50% (2/4) | 0/2                    | n/a        | 4%           |
 | 2026-01-07 | 5     | 100%    | 60% (3/5) | 0/2                    | 2%         | 6%           |
-| 2026-10-03 | 12    | 100%    | 42% (5/12)| 0/5                    | 2%         | 8%           |
+| 2026-03-10 | 12    | 100%    | 42% (5/12)| 0/5                    | 2%         | 8%           |
 
 **Honest read.**
 - **Discussion & decision: a real win.** The model reads context, separates decision from
@@ -307,7 +307,7 @@ Scored against all three polished minutes. The eval now covers 2025-12-24, 2026-
   prompt therefore (correctly) returns "Not defined" for most owners. `resp match` mostly reflects
   items where the gold assigns *no* owner — the model is getting those right.
 - **Grounded next step for responsibility:** several agenda pointers already carry the owner —
-  e.g. 2026-10-03's "ACBSP Region 10 Conference 2026 (SN, DR, JT)", "Destination India (AK /
+  e.g. 2026-03-10's "ACBSP Region 10 Conference 2026 (SN, DR, JT)", "Destination India (AK /
   Jesal)", "Impact 2026 Inauguration (Vijaya Patil & Amey W)". A small post-processing rule — if the
   engine returns "Not defined", lift the owner from the agenda pointer's trailing `(Name)` / `-Name` —
   would recover several without any model change (and never invents a name not in the agenda).

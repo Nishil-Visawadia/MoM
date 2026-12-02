@@ -32,8 +32,9 @@ test("loadAgenda falls back to the ERP CSV when no agenda.json/.doc (2026-11-26)
   assert.ok(agenda.some((t) => t === "Upcoming- Industry Round Table Conference 2026 – (CG)"));
 });
 
-test("loadAgenda falls back to the Agenda .doc when no agenda.json (2026-10-03)", () => {
-  const agenda = loadAgenda(join(root, "2026-10-03"));
+
+test("loadAgenda falls back to the Agenda .doc when no agenda.json (2026-03-10)", () => {
+  const agenda = loadAgenda(join(root, "2026-03-10"));
   assert.ok(agenda.length >= 7, `expected >=7 agenda points, got ${agenda.length}`);
   assert.ok(agenda.includes("Faculty Accolades"));
   assert.ok(agenda.some((t) => t.includes("Kolkata GDPI")));
