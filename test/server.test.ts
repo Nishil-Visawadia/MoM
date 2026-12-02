@@ -97,36 +97,64 @@ function erpRow(id: string, head: string) {
   };
 }
 
-test("handleMinutesV1 fills the ERP rows and preserves every input key", async () => {
+const V1_REQ = { meetingId: "MTG-2026-11-26", meetingDate: "2026-11-26" };
+
+test("handleMinutesV1 returns the production envelope", async () => {
   const rows = [erpRow("1339", "Faculty Accolades"), erpRow("1343", "GDPI (APG)")];
   const out = await handleMinutesV1(
-    { meetingDate: "2026-11-26", transcript: VTT, agenda: rows, engine: "extractive" },
+    { ...V1_REQ, transcript: VTT, agenda: rows, engine: "extractive" },
     {},
+    undefined,
+    "req-fixed",
   );
-  assert.equal(out.status, "ok");
+  // every top-level key, in the documented order-independent shape
+  for (const k of [
+    "status", "requestId", "meetingId", "meetingDate", "engine", "model",
+    "generatedAt", "processingTimeMs", "summary", "agenda",
+  ]) assert.ok(k in out, `envelope missing key: ${k}`);
+  assert.equal(out.status, "success");
+  assert.equal(out.requestId, "req-fixed");
+  assert.equal(out.meetingId, "MTG-2026-11-26");
   assert.equal(out.meetingDate, "2026-11-26");
   assert.equal(out.engine, "extractive");
+  assert.equal(out.model, null); // no model for the extractive engine
+  assert.match(out.generatedAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+  assert.ok(out.processingTimeMs >= 0);
+  // summary counts from the 2-row extractive run. Exact with*-counts are
+  // engine-dependent: for this fixture the "GDPI (APG)" row is not located, so
+  // its fields are "Not defined" and only row 1 counts.
+  assert.equal(out.summary.total, 2);
+  assert.ok(out.summary.withDiscussion >= 1 && out.summary.withDiscussion <= 2);
+  assert.ok(out.summary.withDecision >= 0 && out.summary.withDecision <= 2);
+  assert.ok(out.summary.withResponsibility >= 0 && out.summary.withResponsibility <= 2);
+  assert.ok(out.summary.withDiscussion + out.summary.withDecision + out.summary.withResponsibility >= 1);
+  // rows: input keys preserved + the three ERP columns filled
   assert.equal(out.agenda.length, 2);
   const [r1, r2] = out.agenda as Record<string, unknown>[];
-  // input keys preserved
   assert.equal(r1.id, "1339");
   assert.equal(r1.Attachment, "--");
   assert.equal(r1["Continue in further meeting"], "");
-  // the three ERP columns are filled (extractive always produces non-empty strings)
   for (const r of [r1, r2]) {
     assert.equal(typeof r.Discussions, "string");
     assert.equal(typeof r.Decision, "string");
     assert.equal(typeof r.Responsibility, "string");
     assert.ok(String(r.Discussions).trim().length > 0);
   }
-  // the minutes doc carries the date and the pointers
-  assert.match(out.minutesDoc, /Minutes of Faculty Meeting/);
-  assert.match(out.minutesDoc, /26-Nov-2026/);
-  assert.match(out.minutesDoc, /GDPI \(APG\)/);
+  // the minutes doc is opt-in — absent by default
+  assert.ok(!("minutesDoc" in out));
+});
+
+test("handleMinutesV1 minutesDoc present only when includeMinutesDoc is true", async () => {
+  const base = { ...V1_REQ, transcript: VTT, agenda: ["Faculty Accolades"], engine: "extractive" };
+  const off = await handleMinutesV1(base, {}, undefined, "r1");
+  assert.ok(!("minutesDoc" in off));
+  const on = await handleMinutesV1({ ...base, includeMinutesDoc: true }, {}, undefined, "r2");
+  assert.match(on.minutesDoc ?? "", /Minutes of Faculty Meeting/);
+  assert.match(on.minutesDoc ?? "", /26-Nov-2026/);
 });
 
 test("handleMinutesV1 normalizes a title-string agenda into rows", async () => {
-  const out = await handleMinutesV1({ transcript: VTT, agenda: ["Faculty Accolades"], engine: "extractive" }, {});
+  const out = await handleMinutesV1({ ...V1_REQ, transcript: VTT, agenda: ["Faculty Accolades"], engine: "extractive" }, {});
   const r = out.agenda[0] as Record<string, unknown>;
   assert.equal(r.agenda_head, "Faculty Accolades");
   assert.ok("Discussions" in r && "Decision" in r && "Responsibility" in r);
@@ -137,35 +165,86 @@ test("handleMinutesV1 accepts raw ERP CSV text and repairs mojibake", async () =
     'id,agenda_head,Decision\r\n' +
     '1339,Certificate Distribution Ceremony at Shirdi- (PGPTM)- Batch II (24/11/2026) RA,\r\n' +
     '1348,Upcoming- Industry Round Table Conference 2026 â€“ (CG),\r\n';
-  const out = await handleMinutesV1({ transcript: VTT, agenda: csv, engine: "extractive" }, {});
+  const out = await handleMinutesV1({ ...V1_REQ, transcript: VTT, agenda: csv, engine: "extractive" }, {});
   const r = out.agenda[1] as Record<string, unknown>;
   assert.equal(r.id, "1348");
   assert.equal(r.agenda_head, "Upcoming- Industry Round Table Conference 2026 – (CG)");
 });
 
+test("handleMinutesV1 requires meetingId and meetingDate (422 VALIDATION_FAILED)", async () => {
+  const withId = { meetingDate: "2026-11-26", transcript: VTT, agenda: ["A"], engine: "extractive" };
+  const withDate = { meetingId: "M", transcript: VTT, agenda: ["A"], engine: "extractive" };
+  await assert.rejects(handleMinutesV1(withId, {}), (e: unknown) =>
+    e instanceof ApiError && e.status === 422 && e.code === "VALIDATION_FAILED" &&
+    JSON.stringify(e.details ?? []).includes("meetingId"));
+  await assert.rejects(handleMinutesV1(withDate, {}), (e: unknown) =>
+    e instanceof ApiError && e.status === 422 && e.code === "VALIDATION_FAILED" &&
+    JSON.stringify(e.details ?? []).includes("meetingDate"));
+});
+
 test("handleMinutesV1 rejects bad input with 422 ApiErrors", async () => {
-  const base = { engine: "extractive" };
+  const base = { ...V1_REQ, transcript: VTT, engine: "extractive" };
   await assert.rejects(
-    handleMinutesV1({ transcript: "", agenda: ["A"] }, base),
+    handleMinutesV1({ ...base, transcript: "" }, {}),
     (e: unknown) => e instanceof ApiError && e.status === 422 && e.code === "VALIDATION_FAILED",
   );
   await assert.rejects(
-    handleMinutesV1({ transcript: VTT, agenda: [] }, base),
+    handleMinutesV1({ ...base, agenda: [] }, {}),
     (e: unknown) => e instanceof ApiError && e.status === 422,
   );
   await assert.rejects(
-    handleMinutesV1({ transcript: VTT, agenda: [{ id: 1 }, "Faculty Accolades"] }, base),
+    handleMinutesV1({ ...base, agenda: [{ id: 1 }, "Faculty Accolades"] }, {}),
     (e: unknown) =>
       e instanceof ApiError && e.status === 422 && JSON.stringify(e.details).includes("agenda[0]"),
   );
   await assert.rejects(
-    handleMinutesV1({ transcript: VTT, agenda: ["A"], engine: "magic" }, base),
+    handleMinutesV1({ ...base, agenda: ["A"], engine: "magic" }, {}),
     (e: unknown) => e instanceof ApiError && e.status === 422,
   );
   await assert.rejects(
-    handleMinutesV1({ transcript: "no cues here at all", agenda: ["A"] }, base),
+    handleMinutesV1({ ...base, transcript: "no cues here at all" }, {}),
     (e: unknown) => e instanceof ApiError && e.status === 422,
   );
+});
+
+test("handleMinutesV1 returns 503 LLM_UNAVAILABLE when the local LLM endpoint is down", async () => {
+  // 127.0.0.1:9 (the discard port) refuses connections instantly: every row
+  // errors, so the whole meeting is a 503, not a 200 full of per-row errors.
+  await assert.rejects(
+    handleMinutesV1(
+      {
+        ...V1_REQ,
+        transcript: VTT,
+        agenda: ["Faculty Accolades", "GDPI (APG)"],
+        engine: "local",
+        model: "m",
+        endpoint: "http://127.0.0.1:9/v1",
+      },
+      {},
+    ),
+    (e: unknown) => e instanceof ApiError && e.status === 503 && e.code === "LLM_UNAVAILABLE",
+  );
+});
+
+test("handler echoes inbound X-Request-Id in the payload and the response header", async () => {
+  const body = JSON.stringify({ ...V1_REQ, transcript: VTT, agenda: ["A"], engine: "extractive" });
+  const { res, result } = fakeRes();
+  await handler(fakeReq("POST", "/api/v1/minutes", body, { "x-request-id": "erp-trace-1" }) as never, res as never, { engine: "extractive" });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers["x-request-id"], "erp-trace-1");
+  assert.equal(JSON.parse(result.body).requestId, "erp-trace-1");
+});
+
+test("handler error bodies carry requestId and the known meetingId", async () => {
+  // missing meetingDate -> 422
+  const body = JSON.stringify({ meetingId: "MTG-X", transcript: VTT, agenda: ["A"], engine: "extractive" });
+  const { res, result } = fakeRes();
+  await handler(fakeReq("POST", "/api/v1/minutes", body, { "x-request-id": "t2" }) as never, res as never, { engine: "extractive" });
+  assert.equal(result.status, 422);
+  const b = JSON.parse(result.body);
+  assert.equal(b.status, "error");
+  assert.equal(b.requestId, "t2");
+  assert.equal(b.meetingId, "MTG-X");
 });
 
 test("normalizeAgenda accepts row objects, string arrays, JSON-array strings, and line text", () => {
@@ -192,7 +271,8 @@ test("pointerOfRow recognizes the pointer column case-insensitively", () => {
 // ---- API-key auth ------------------------------------------------------------
 
 function keyReq(headers: Record<string, string> = {}) {
-  return fakeReq("POST", "/api/v1/minutes", JSON.stringify({ transcript: VTT, agenda: ["A"], engine: "extractive" }), headers);
+  const body = { ...V1_REQ, transcript: VTT, agenda: ["A"], engine: "extractive" };
+  return fakeReq("POST", "/api/v1/minutes", JSON.stringify(body), headers);
 }
 
 test("checkApiKey returns ok / missing / invalid", () => {

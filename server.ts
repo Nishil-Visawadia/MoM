@@ -22,6 +22,7 @@ import { parseTranscript } from "./src/vtt.ts";
 import { extractMeeting, type Config } from "./src/index.ts";
 import { renderMinutesDoc } from "./src/render/minutes.ts";
 import { csvToObjects, isAgendaCsv, repairMojibake } from "./src/csv.ts";
+import { NOT_DEFINED } from "./src/postprocess.ts";
 import type { AgendaResult, MeetingResult } from "./src/types.ts";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -115,12 +116,27 @@ export async function handleExtract(body: ExtractRequest, baseConfig: Config): P
 
 export type AgendaRow = Record<string, unknown>;
 
+export interface MinutesSummary {
+  total: number;
+  withDiscussion: number;
+  withDecision: number;
+  withResponsibility: number;
+}
+
 export interface MinutesV1Response {
-  status: "ok";
+  status: "success";
+  requestId: string;
+  meetingId: string;
   meetingDate: string;
   engine: string;
+  /** the effective local.model (config value or request override); null for extractive */
+  model: string | null;
+  generatedAt: string; // ISO-8601
+  processingTimeMs: number;
+  summary: MinutesSummary;
   agenda: AgendaRow[];
-  minutesDoc: string;
+  /** present only when the request set includeMinutesDoc: true (web page) */
+  minutesDoc?: string;
 }
 
 /** The column(s) that carry an agenda pointer, tried in order (case-insensitive). */
@@ -212,11 +228,24 @@ export async function handleMinutesV1(
   body: unknown,
   baseConfig: Config,
   signal?: AbortSignal,
+  requestId: string = randomUUID(),
 ): Promise<MinutesV1Response> {
+  const started = Date.now();
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new ApiError(422, "VALIDATION_FAILED", "Request body must be a JSON object.");
   }
   const b = body as Record<string, unknown>;
+
+  // Required ERP identity fields — the response echoes them so the ERP can
+  // match the result to the meeting record it sent.
+  const meetingId = typeof b.meetingId === "string" ? b.meetingId.trim() : "";
+  const meetingDate = typeof b.meetingDate === "string" ? b.meetingDate.trim() : "";
+  const missing: string[] = [];
+  if (!meetingId) missing.push("meetingId is required (non-empty string)");
+  if (!meetingDate) missing.push("meetingDate is required (non-empty string)");
+  if (missing.length) {
+    throw new ApiError(422, "VALIDATION_FAILED", "The request is missing required fields.", missing);
+  }
 
   const vtt = typeof b.transcript === "string" ? b.transcript : "";
   if (!vtt.trim()) {
@@ -258,15 +287,37 @@ export async function handleMinutesV1(
   if (b.model) local.model = String(b.model);
   if (b.endpoint) local.endpoint = String(b.endpoint);
 
-  const meetingDate = typeof b.meetingDate === "string" ? b.meetingDate.trim() : "";
   const result = await extractMeeting(meetingDate, "uploaded-transcript.vtt", transcript, pointers, config, signal);
-  return {
-    status: "ok",
+
+  // The local engine degrades per-row (Not defined + error) when the model call
+  // fails. If EVERY row errored, the meeting was not processed at all: the LLM
+  // is down, so report 503 instead of a 200 full of errors. Partial failures
+  // stay 200 — the good rows are still usable.
+  if (result.engine === "local" && result.agenda.length > 0 && result.agenda.every((a) => a.error)) {
+    throw new ApiError(503, "LLM_UNAVAILABLE", "The local LLM endpoint did not return a usable result.");
+  }
+
+  const has = (v: string) => v.trim() !== NOT_DEFINED;
+  const out: MinutesV1Response = {
+    status: "success",
+    requestId,
+    meetingId,
     meetingDate,
     engine: result.engine,
+    model: result.engine === "local" ? (config.local?.model ?? null) : null,
+    generatedAt: new Date().toISOString(),
+    processingTimeMs: Date.now() - started,
+    summary: {
+      total: result.agenda.length,
+      withDiscussion: result.agenda.filter((a) => has(a.discussion)).length,
+      withDecision: result.agenda.filter((a) => has(a.decision)).length,
+      withResponsibility: result.agenda.filter((a) => has(a.responsibility)).length,
+    },
     agenda: rows.map((row, i) => fillAgendaRow(row, result.agenda[i])),
-    minutesDoc: renderMinutesDoc(result),
   };
+  // The minutes doc is a web-page convenience, not part of the ERP contract.
+  if (b.includeMinutesDoc === true) out.minutesDoc = renderMinutesDoc(result);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -311,11 +362,12 @@ function sendJson(res: ServerResponse, status: number, obj: unknown): void {
   res.end(body);
 }
 
-/** Every non-2xx body: { status: "error", requestId, error: { code, message, details? } }. */
-function sendError(res: ServerResponse, err: unknown): void {
+/** Every non-2xx body: { status: "error", requestId, meetingId?, error: { code, message, details? } }. */
+function sendError(res: ServerResponse, err: unknown, requestId: string, meetingId?: string): void {
   const envelope = (code: string, message: string, details?: string[]): Record<string, unknown> => ({
     status: "error",
-    requestId: randomUUID(),
+    requestId,
+    ...(meetingId ? { meetingId } : {}),
     error: { code, message, ...(details?.length ? { details } : {}) },
   });
   if (err instanceof ApiError) {
@@ -358,6 +410,15 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
 
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname.replace(/\/+$/, "") || "/";
+
+  // Respect an inbound X-Request-Id (the ERP's own trace id) so the same id
+  // flows through the response, the log line, and the ERP's logs; else coin one.
+  const inRid = req.headers["x-request-id"];
+  const firstRid = Array.isArray(inRid) ? inRid[0] : inRid;
+  const requestId = typeof firstRid === "string" && firstRid.trim() ? firstRid.trim() : randomUUID();
+  res.setHeader("X-Request-Id", requestId);
+  // meetingId becomes known once the minutes body is parsed; it rides on error envelopes.
+  let meetingId: string | undefined;
   try {
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -392,13 +453,16 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
         throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use POST for /api/v1/minutes.");
       }
       const body = await parseJsonBody(req);
+      if (body && typeof body === "object" && typeof (body as Record<string, unknown>).meetingId === "string") {
+        meetingId = (body as Record<string, unknown>).meetingId as string;
+      }
       // If the client goes away, abort the in-flight LLM call so it doesn't keep
       // generating (and blocking the model) for the caller who is no longer listening.
       const ac = new AbortController();
       const onClose = () => ac.abort();
       req.on("close", onClose);
       try {
-        sendJson(res, 200, await handleMinutesV1(body, config, ac.signal));
+        sendJson(res, 200, await handleMinutesV1(body, config, ac.signal, requestId));
       } finally {
         req.off("close", onClose);
       }
@@ -420,7 +484,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
 
     throw new ApiError(404, "NOT_FOUND", `No route for ${req.method} ${path}.`);
   } catch (err) {
-    sendError(res, err);
+    sendError(res, err, requestId, meetingId);
   }
 }
 
