@@ -16,14 +16,22 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseTranscript } from "./src/vtt.ts";
 import { extractMeeting, type Config } from "./src/index.ts";
 import { renderMinutesDoc } from "./src/render/minutes.ts";
 import { csvToObjects, isAgendaCsv, repairMojibake } from "./src/csv.ts";
 import { NOT_DEFINED } from "./src/postprocess.ts";
+import { createRequestLogger } from "./src/logging.ts";
 import type { AgendaResult, MeetingResult } from "./src/types.ts";
+
+/**
+ * Engine timing rides out-of-band (a Symbol key JSON.stringify ignores) so the
+ * HTTP response stays exactly the documented envelope; the handler reads it
+ * for the request log line.
+ */
+export const LLM_MS: unique symbol = Symbol("llmMs");
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 50 * 1024 * 1024;
@@ -287,7 +295,9 @@ export async function handleMinutesV1(
   if (b.model) local.model = String(b.model);
   if (b.endpoint) local.endpoint = String(b.endpoint);
 
+  const engineStart = Date.now();
   const result = await extractMeeting(meetingDate, "uploaded-transcript.vtt", transcript, pointers, config, signal);
+  const engineMs = Date.now() - engineStart;
 
   // The local engine degrades per-row (Not defined + error) when the model call
   // fails. If EVERY row errored, the meeting was not processed at all: the LLM
@@ -317,6 +327,7 @@ export async function handleMinutesV1(
   };
   // The minutes doc is a web-page convenience, not part of the ERP contract.
   if (b.includeMinutesDoc === true) out.minutesDoc = renderMinutesDoc(result);
+  if (result.engine === "local") (out as Record<symbol, number | undefined>)[LLM_MS] = engineMs;
   return out;
 }
 
@@ -349,6 +360,35 @@ export function checkApiKey(req: IncomingMessage, config: Config): "ok" | "missi
 /** /api/* paths that stay public even when requireApiKey is on (the docs). */
 const PUBLIC_API_PATHS = ["/api/docs", "/swagger.json"];
 
+/**
+ * Ping the LLM's OpenAI-compatible /models endpoint (any 2xx = reachable).
+ * This powers GET /readyz: readiness means "the model server is up", not
+ * "a model is loaded" (loading is Ollama's job; /models answers while it loads).
+ */
+export async function checkLlmHealth(
+  endpoint: string,
+  timeoutMs = 2000,
+): Promise<{ reachable: boolean; pingMs: number }> {
+  const started = Date.now();
+  const url = endpoint.replace(/\/+$/, "") + "/models";
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: "GET", signal: controller.signal });
+    return { reachable: res.status >= 200 && res.status < 300, pingMs: Date.now() - started };
+  } catch {
+    return { reachable: false, pingMs: Date.now() - started };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Where server.jsonl lives: config.server.logDir (absolute or repo-relative), else ./logs. */
+function resolveLogDir(config: Config): string {
+  const dir = config.server?.logDir ?? "logs";
+  return isAbsolute(dir) ? dir : join(ROOT, dir);
+}
+
 // ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
@@ -378,13 +418,14 @@ function sendError(res: ServerResponse, err: unknown, requestId: string, meeting
   sendJson(res, 500, envelope("INTERNAL", "Internal server error."));
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+/** Read the request body, rejecting with 413 as soon as `limit` bytes are exceeded. */
+export function readBody(req: IncomingMessage, limit: number = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolve, reject) => {
     let data = "";
     req.on("data", (c: Buffer) => {
       data += c;
-      if (data.length > MAX_BODY_BYTES) {
-        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 50 MB limit."));
+      if (data.length > limit) {
+        reject(new ApiError(413, "PAYLOAD_TOO_LARGE", `Request body exceeds the ${Math.round(limit / 1024 / 1024)} MB limit.`));
         req.destroy();
       }
     });
@@ -393,8 +434,9 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
-async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
+async function parseJsonBody(req: IncomingMessage, onBytes?: (n: number) => void): Promise<unknown> {
   const data = await readBody(req);
+  onBytes?.(Buffer.byteLength(data, "utf8"));
   if (!data.trim()) return {};
   try {
     return JSON.parse(data);
@@ -404,9 +446,8 @@ async function parseJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export async function handler(req: IncomingMessage, res: ServerResponse, config: Config = loadConfig()): Promise<void> {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Request-Id");
+  const started = Date.now();
+  const logRequest = createRequestLogger(resolveLogDir(config));
 
   const url = new URL(req.url ?? "/", "http://localhost");
   const path = url.pathname.replace(/\/+$/, "") || "/";
@@ -416,9 +457,34 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
   const inRid = req.headers["x-request-id"];
   const firstRid = Array.isArray(inRid) ? inRid[0] : inRid;
   const requestId = typeof firstRid === "string" && firstRid.trim() ? firstRid.trim() : randomUUID();
+
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-API-Key, X-Request-Id");
   res.setHeader("X-Request-Id", requestId);
-  // meetingId becomes known once the minutes body is parsed; it rides on error envelopes.
+
+  // Per-request accounting for the JSONL audit line (one line per request,
+  // written in `finally` so even errors and early returns are logged).
+  let bytesIn = 0;
+  let bytesOut = 0;
+  let httpStatus = 500;
   let meetingId: string | undefined;
+  let engine: string | undefined;
+  let items: number | undefined;
+  let llmMs: number | undefined;
+  let errorCode: string | undefined;
+  const origWriteHead = res.writeHead.bind(res);
+  res.writeHead = ((status: number, ...rest: unknown[]) => {
+    httpStatus = status;
+    return origWriteHead(status, ...rest);
+  }) as typeof res.writeHead;
+  const origEnd = res.end.bind(res);
+  res.end = ((chunk?: unknown, ...rest: unknown[]) => {
+    if (typeof chunk === "string") bytesOut += chunk.length;
+    else if (chunk instanceof Buffer) bytesOut += chunk.length;
+    return origEnd(chunk as never, ...rest) as never;
+  }) as typeof res.end;
+
   try {
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -448,11 +514,29 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       return;
     }
 
+    // Readiness: for the local engine, ping the LLM's /models (2 s timeout).
+    // 503 not_ready is plain (not the error envelope) — probes expect their own shape.
+    if (req.method === "GET" && path === "/readyz") {
+      const eng = config.engine ?? "extractive";
+      if (eng !== "local") {
+        sendJson(res, 200, { status: "ready", engine: eng });
+        return;
+      }
+      const endpoint = config.local?.endpoint ?? "";
+      const llm = await checkLlmHealth(endpoint, 2000);
+      if (!llm.reachable) {
+        sendJson(res, 503, { status: "not_ready", reason: `LLM endpoint unreachable at ${endpoint}` });
+        return;
+      }
+      sendJson(res, 200, { status: "ready", engine: eng, model: config.local?.model ?? null, llm });
+      return;
+    }
+
     if (path === "/api/v1/minutes") {
       if (req.method !== "POST") {
         throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use POST for /api/v1/minutes.");
       }
-      const body = await parseJsonBody(req);
+      const body = await parseJsonBody(req, (n) => (bytesIn = n));
       if (body && typeof body === "object" && typeof (body as Record<string, unknown>).meetingId === "string") {
         meetingId = (body as Record<string, unknown>).meetingId as string;
       }
@@ -462,7 +546,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       const onClose = () => ac.abort();
       req.on("close", onClose);
       try {
-        sendJson(res, 200, await handleMinutesV1(body, config, ac.signal, requestId));
+        const payload = await handleMinutesV1(body, config, ac.signal, requestId);
+        engine = payload.engine;
+        items = payload.agenda.length;
+        llmMs = (payload as unknown as Record<symbol, number | undefined>)[LLM_MS];
+        sendJson(res, 200, payload);
       } finally {
         req.off("close", onClose);
       }
@@ -473,7 +561,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       if (req.method !== "POST") {
         throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use POST for /api/extract.");
       }
-      const body = (await parseJsonBody(req)) as ExtractRequest;
+      const body = (await parseJsonBody(req, (n) => (bytesIn = n))) as ExtractRequest;
       try {
         sendJson(res, 200, await handleExtract(body, config));
       } catch (err) {
@@ -484,7 +572,27 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
 
     throw new ApiError(404, "NOT_FOUND", `No route for ${req.method} ${path}.`);
   } catch (err) {
+    if (err instanceof ApiError) errorCode = err.code;
     sendError(res, err, requestId, meetingId);
+  } finally {
+    // The audit line: one JSON entry per request, plus a plain line for the journal.
+    const ms = Date.now() - started;
+    logRequest({
+      ts: new Date().toISOString(),
+      requestId,
+      method: req.method ?? "",
+      path,
+      httpStatus,
+      ms,
+      bytesIn,
+      bytesOut,
+      ...(meetingId ? { meetingId } : {}),
+      ...(engine ? { engine } : {}),
+      ...(items !== undefined ? { items } : {}),
+      ...(llmMs !== undefined ? { llmMs } : {}),
+      ...(errorCode ? { error: errorCode } : {}),
+    });
+    console.log(`${req.method} ${path} -> ${httpStatus} (${ms}ms, request ${requestId})`);
   }
 }
 

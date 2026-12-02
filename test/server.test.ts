@@ -9,7 +9,9 @@ import {
   pointerOfRow,
   fillAgendaRow,
   checkApiKey,
+  checkLlmHealth,
   handler,
+  readBody,
   ApiError,
 } from "../server.ts";
 import type { Config } from "../src/index.ts";
@@ -325,6 +327,43 @@ test("handler: the web page stays open without a key", async () => {
   await handler(fakeReq("GET", "/") as never, res as never, config);
   assert.equal(result.status, 200);
   assert.ok(result.body.includes("<!doctype html") || result.body.includes("<html"));
+});
+
+// ---- readiness probe, LLM health, body cap ----------------------------------
+
+test("checkLlmHealth reports unreachable for a dead endpoint", async () => {
+  const out = await checkLlmHealth("http://127.0.0.1:9", 500);
+  assert.equal(out.reachable, false);
+  assert.ok(out.pingMs >= 0);
+});
+
+test("GET /readyz: extractive engine is ready without any LLM", async () => {
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/readyz") as never, res as never, { engine: "extractive" });
+  assert.equal(result.status, 200);
+  const b = JSON.parse(result.body);
+  assert.equal(b.status, "ready");
+  assert.equal(b.engine, "extractive");
+});
+
+test("GET /readyz: local engine with a dead LLM endpoint is 503 not_ready", async () => {
+  const { res, result } = fakeRes();
+  const config: Config = { engine: "local", local: { endpoint: "http://127.0.0.1:9/v1", model: "m" } };
+  await handler(fakeReq("GET", "/readyz") as never, res as never, config);
+  assert.equal(result.status, 503);
+  const b = JSON.parse(result.body);
+  assert.equal(b.status, "not_ready");
+  assert.match(b.reason, /LLM endpoint unreachable/);
+});
+
+test("readBody rejects an over-limit body with 413 PAYLOAD_TOO_LARGE", async () => {
+  const { PassThrough } = await import("node:stream");
+  const stream = new PassThrough();
+  const p = readBody(stream as never, 100);
+  stream.write(Buffer.alloc(60, 1));
+  stream.write(Buffer.alloc(60, 1)); // 120 > 100
+  await assert.rejects(p, (e: unknown) =>
+    e instanceof ApiError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE");
 });
 
 test("fillAgendaRow fills the ERP columns, adds error when present, keeps keys", () => {
