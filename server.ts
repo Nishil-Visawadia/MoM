@@ -438,7 +438,12 @@ export function readBody(req: IncomingMessage, limit: number = MAX_BODY_BYTES): 
       size += c.length;
       if (size > limit) {
         reject(new ApiError(413, "PAYLOAD_TOO_LARGE", `Request body exceeds the ${Math.round(limit / 1024 / 1024)} MB limit.`));
-        req.destroy();
+        // Do NOT destroy the socket here: the handler writes the 413 response when
+        // this rejection lands, and a destroy() (or destroySoon()) kills the socket
+        // before the 413 is flushed — the client sees a reset with no 413. The
+        // handler tears the socket down after the 413 has finished (see below), so
+        // the uploader cannot keep streaming. We just stop collecting (bounded
+        // memory) and discard the rest.
         return;
       }
       chunks.push(c);
@@ -608,6 +613,12 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
   } catch (err) {
     if (err instanceof ApiError) errorCode = err.code;
     sendError(res, err, requestId, meetingId);
+    if (err instanceof ApiError && err.code === "PAYLOAD_TOO_LARGE") {
+      // The uploader is still sending an over-limit body. Let the 413 flush first
+      // (res "finish" fires only after the response is written out), then tear the
+      // socket down so the upload stops and the connection is not left half-open.
+      res.on("finish", () => req.socket?.destroy());
+    }
   } finally {
     // The audit line: one JSON entry per request, plus a plain line for the journal.
     const ms = Date.now() - started;

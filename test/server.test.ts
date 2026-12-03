@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createServer, request } from "node:http";
 import {
   handleExtract,
   parseAgenda,
@@ -376,6 +377,46 @@ test("readBody measures the limit in BYTES, not decoded characters", async () =>
   stream.end();
   await assert.rejects(p, (e: unknown) =>
     e instanceof ApiError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE");
+});
+
+test("over-limit upload over a REAL socket: the client gets the 413 envelope and the server stays healthy", async () => {
+  // The unit tests above use a PassThrough fake; this one goes through a real
+  // TCP connection, because the over-limit path tears down the request and the
+  // documented 413 body must still reach the client (and the server must not
+  // die writing to a destroyed socket).
+  const server = createServer(handler);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const over = "x".repeat(50 * 1024 * 1024 + 64); // 50 MB + 64 bytes
+    const res = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
+      const r = request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/v1/minutes",
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Content-Length": over.length },
+        },
+        resolve,
+      );
+      r.on("error", reject);
+      r.end(over);
+    });
+    let text = "";
+    res.setEncoding("utf8");
+    for await (const c of res) text += c;
+    assert.equal(res.statusCode, 413);
+    const body = JSON.parse(text);
+    assert.equal(body.status, "error");
+    assert.equal(body.error.code, "PAYLOAD_TOO_LARGE");
+    // the server must still answer after an over-limit request
+    const ok = await fetch(`http://127.0.0.1:${port}/healthz`).then((r) => r.json());
+    assert.deepEqual(ok, { status: "ok" });
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 test("handler rejects an X-Request-Id with unsafe characters (falls back to a uuid)", async () => {
