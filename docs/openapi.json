@@ -1,0 +1,373 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MoM Minutes API",
+    "version": "1.0.0",
+    "description": "Extracts **Discussion / Decision / Responsibility** for each agenda item of a meeting from the recording transcript (WebVTT) plus the ERP's agenda rows. One request per meeting; the response returns the same agenda rows with the three fields filled in (a field with no evidence is the string \"Not defined\").\n\n**Timing:** extraction runs a local LLM — a 22-item meeting takes several minutes (up to ~15). Use a client timeout of at least 10 minutes. Generation temperature is 0, so retrying a failed call with the same payload is safe."
+  },
+  "servers": [
+    {
+      "url": "http://<host-ip>:8000",
+      "description": "LAN — the host PC's address directly (auth optional, off by default)"
+    },
+    {
+      "url": "https://mom-api.nishilvisawadia.com",
+      "description": "Cloudflare tunnel — always requires X-API-Key"
+    }
+  ],
+  "security": [{ "apiKey": [] }],
+  "paths": {
+    "/api/v1/minutes": {
+      "post": {
+        "operationId": "extractMinutes",
+        "summary": "Extract Discussion / Decision / Responsibility for a meeting",
+        "description": "Send the full transcript (VTT text) and the agenda rows (the ERP CSV converted to JSON). The response echoes the same rows back with `Discussions`, `Decision` and `Responsibility` filled in, keeping every input key unchanged. A row the engine could not process keeps the other rows working and carries an extra `error` key; if **every** row failed (the LLM is down) the API returns `503 LLM_UNAVAILABLE` instead.\n\nThe response also carries an `X-Request-Id` header. Send your own `X-Request-Id` header to make the same trace id flow through the ERP, the API and the server log.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/MinutesRequest" },
+              "example": {
+                "meetingId": "MTG-2026-11-26",
+                "meetingDate": "2026-11-26",
+                "transcript": "WEBVTT\n\n1\n00:00:00.000 --> 00:00:05.000\nFaculty accolades. Dr. Arjun Ghatule was felicitated for research points.\n\n2\n00:00:05.000 --> 00:00:10.000\nThe GDPI process was discussed. Responsibility is given to Dr. Arjun Ghatule.\n",
+                "agenda": [
+                  { "id": "1339", "agenda_head": "Faculty Accolades", "Attachment": "--" },
+                  { "id": "1343", "agenda_head": "GDPI (APG)", "Attachment": "--" }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Extraction finished. Every row is present; rows without evidence carry \"Not defined\".",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MinutesResponse" },
+                "example": {
+                  "status": "success",
+                  "requestId": "9f1c2e0a-6b4d-4f2e-9c1a-0b3d5e7f9a1c",
+                  "meetingId": "MTG-2026-11-26",
+                  "meetingDate": "2026-11-26",
+                  "engine": "local",
+                  "model": "qwen2.5:7b-instruct",
+                  "generatedAt": "2026-12-02T09:30:00.123Z",
+                  "processingTimeMs": 408612,
+                  "summary": { "total": 2, "withDiscussion": 2, "withDecision": 1, "withResponsibility": 1 },
+                  "agenda": [
+                    {
+                      "id": "1339",
+                      "agenda_head": "Faculty Accolades",
+                      "Attachment": "--",
+                      "Decision": "Not defined",
+                      "Discussions": "Faculty accolades were announced; Dr. Arjun Ghatule was felicitated for research points.",
+                      "Responsibility": "Not defined"
+                    },
+                    {
+                      "id": "1343",
+                      "agenda_head": "GDPI (APG)",
+                      "Attachment": "--",
+                      "Decision": "The GDPI process was reviewed.",
+                      "Discussions": "The GDPI process was discussed in detail.",
+                      "Responsibility": "Dr. Arjun Ghatule"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": { "description": "The request body is not valid JSON.", "$ref": "#/components/responses/StandardError" },
+          "401": { "description": "No valid X-API-Key (required through the tunnel; a wrong key always 401s).", "$ref": "#/components/responses/StandardError" },
+          "413": { "description": "The request body exceeds the 50 MB limit.", "$ref": "#/components/responses/StandardError" },
+          "422": { "description": "Validation failed (missing meetingId/meetingDate/transcript/agenda, or a row without agenda_head — `error.details` names the offending entries).", "$ref": "#/components/responses/StandardError" },
+          "503": { "description": "LLM_UNAVAILABLE — the local engine ran but every row errored (the model endpoint is down). Retry later.", "$ref": "#/components/responses/StandardError" },
+          "500": { "description": "INTERNAL — unexpected server failure.", "$ref": "#/components/responses/StandardError" }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "liveness",
+        "summary": "Liveness probe",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The server process is up (no dependencies checked).",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "status": { "const": "ok" } } } } }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readiness",
+        "summary": "Readiness probe (pings the LLM when the local engine is configured)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Ready. For the local engine the LLM's /models endpoint answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "const": "ready" },
+                    "engine": { "type": "string" },
+                    "model": { "type": ["string", "null"] },
+                    "llm": {
+                      "type": "object",
+                      "properties": {
+                        "reachable": { "type": "boolean" },
+                        "pingMs": { "type": "integer" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not ready — the LLM endpoint is unreachable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "const": "not_ready" },
+                    "reason": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "One static key, generated once with `openssl rand -hex 32` and stored in the server's config.json (`server.apiKeys`). Set it once in the ERP's request template — no per-call flow, no expiry. Optional on the LAN, required through the tunnel."
+      }
+    },
+    "responses": {
+      "StandardError": {
+        "description": "Every non-2xx response uses this envelope (plus the X-Request-Id header).",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ErrorEnvelope" },
+            "examples": {
+              "validation": {
+                "value": {
+                  "status": "error",
+                  "requestId": "9f1c2e0a-6b4d-4f2e-9c1a-0b3d5e7f9a1c",
+                  "meetingId": "MTG-2026-11-26",
+                  "error": {
+                    "code": "VALIDATION_FAILED",
+                    "message": "Every agenda entry needs a non-empty agenda_head.",
+                    "details": ["agenda[3] has no non-empty agenda_head/title"]
+                  }
+                }
+              },
+              "unauthorized": {
+                "value": {
+                  "status": "error",
+                  "requestId": "9f1c2e0a-6b4d-4f2e-9c1a-0b3d5e7f9a1c",
+                  "error": { "code": "UNAUTHORIZED", "message": "A valid X-API-Key is required." }
+                }
+              },
+              "llmDown": {
+                "value": {
+                  "status": "error",
+                  "requestId": "9f1c2e0a-6b4d-4f2e-9c1a-0b3d5e7f9a1c",
+                  "meetingId": "MTG-2026-11-26",
+                  "error": {
+                    "code": "LLM_UNAVAILABLE",
+                    "message": "The local LLM endpoint did not return a usable result."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "MinutesRequest": {
+        "type": "object",
+        "required": ["meetingId", "meetingDate", "transcript", "agenda"],
+        "properties": {
+          "meetingId": {
+            "type": "string",
+            "description": "The ERP's meeting record id. Echoed back in the response so the result can be matched to the request.",
+            "example": "MTG-2026-11-26"
+          },
+          "meetingDate": {
+            "type": "string",
+            "description": "The meeting date (ISO, e.g. 2026-11-26). Echoed back; used in the minutes document.",
+            "example": "2026-11-26"
+          },
+          "transcript": {
+            "type": "string",
+            "description": "The full WebVTT transcript text (the file exported by the meeting recorder)."
+          },
+          "agenda": {
+            "type": "array",
+            "minItems": 1,
+            "description": "The ERP agenda rows — the meeting_agenda.csv converted to JSON objects, in meeting order.",
+            "items": { "$ref": "#/components/schemas/AgendaRow" }
+          },
+          "engine": {
+            "type": "string",
+            "enum": ["local", "extractive"],
+            "description": "OPERATIONS ONLY — not part of the ERP contract. Forces the engine for this request.",
+            "x-internal": true
+          },
+          "model": {
+            "type": "string",
+            "description": "OPERATIONS ONLY — override the configured model for this request.",
+            "x-internal": true
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "OPERATIONS ONLY — override the model endpoint for this request.",
+            "x-internal": true
+          },
+          "includeMinutesDoc": {
+            "type": "boolean",
+            "default": false,
+            "description": "WEB PAGE ONLY — not part of the ERP contract. When true, adds a rendered minutes document (HTML) to the response.",
+            "x-internal": true
+          }
+        }
+      },
+      "AgendaRow": {
+        "type": "object",
+        "required": ["agenda_head"],
+        "description": "One ERP agenda row (a meeting_agenda.csv record). Every key the ERP sends is echoed back unchanged; the server fills in `Decision`, `Discussions` and `Responsibility`.",
+        "properties": {
+          "id": { "type": "string", "description": "The ERP's agenda row id.", "example": "1339" },
+          "agenda_head": {
+            "type": "string",
+            "description": "The agenda pointer/title. REQUIRED — a row without it is rejected with 422.",
+            "example": "Faculty Accolades"
+          },
+          "Attachment": { "type": "string", "description": "Echoed unchanged." },
+          "Decision": {
+            "type": "string",
+            "description": "FILLED IN by the API — the decision/outcome for this item, or \"Not defined\"."
+          },
+          "Discussions": {
+            "type": "string",
+            "description": "FILLED IN by the API — a 1-3 sentence summary of the discussion, or \"Not defined\"."
+          },
+          "Responsibility": {
+            "type": "string",
+            "description": "FILLED IN by the API — the single person named as owner, or \"Not defined\"."
+          },
+          "Continue in further meeting": { "type": "string", "description": "Echoed unchanged." }
+        }
+      },
+      "Summary": {
+        "type": "object",
+        "description": "How many agenda rows came back with real content (i.e. not \"Not defined\").",
+        "required": ["total", "withDiscussion", "withDecision", "withResponsibility"],
+        "properties": {
+          "total": { "type": "integer", "description": "Total agenda rows processed." },
+          "withDiscussion": { "type": "integer" },
+          "withDecision": { "type": "integer" },
+          "withResponsibility": { "type": "integer" }
+        }
+      },
+      "MinutesResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "requestId",
+          "meetingId",
+          "meetingDate",
+          "engine",
+          "model",
+          "generatedAt",
+          "processingTimeMs",
+          "summary",
+          "agenda"
+        ],
+        "properties": {
+          "status": { "const": "success" },
+          "requestId": {
+            "type": "string",
+            "description": "Trace id — the inbound X-Request-Id if the ERP sent one, else a server-generated UUID. Also in the X-Request-Id response header and the server log."
+          },
+          "meetingId": { "type": "string", "description": "Echoed from the request." },
+          "meetingDate": { "type": "string", "description": "Echoed from the request." },
+          "engine": { "type": "string", "enum": ["local", "extractive"], "description": "Which engine produced the result." },
+          "model": {
+            "type": ["string", "null"],
+            "description": "The model used (local engine), or null for extractive."
+          },
+          "generatedAt": { "type": "string", "format": "date-time" },
+          "processingTimeMs": { "type": "integer", "description": "Server-side wall time for the whole request." },
+          "summary": { "$ref": "#/components/schemas/Summary" },
+          "agenda": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                { "$ref": "#/components/schemas/AgendaRow" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "error": { "type": "string", "description": "Present only on a row the engine failed to process (a 200 response can mix good rows and errored rows)." }
+                  }
+                }
+              ]
+            }
+          },
+          "minutesDoc": {
+            "type": "string",
+            "description": "WEB PAGE ONLY (x-internal): rendered minutes document (HTML). Present only when the request set includeMinutesDoc: true. Not part of the ERP contract.",
+            "x-internal": true
+          }
+        }
+      },
+      "ErrorEnvelope": {
+        "type": "object",
+        "required": ["status", "requestId", "error"],
+        "properties": {
+          "status": { "const": "error" },
+          "requestId": { "type": "string", "description": "Same trace id as successful responses." },
+          "meetingId": { "type": "string", "description": "Present when the request body carried one." },
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "INVALID_JSON",
+                  "UNAUTHORIZED",
+                  "PAYLOAD_TOO_LARGE",
+                  "VALIDATION_FAILED",
+                  "NOT_FOUND",
+                  "METHOD_NOT_ALLOWED",
+                  "LLM_UNAVAILABLE",
+                  "INTERNAL"
+                ]
+              },
+              "message": { "type": "string" },
+              "details": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Present on VALIDATION_FAILED — names the offending entries (e.g. agenda[3])."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

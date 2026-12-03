@@ -366,6 +366,43 @@ test("readBody rejects an over-limit body with 413 PAYLOAD_TOO_LARGE", async () 
     e instanceof ApiError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE");
 });
 
+// ---- OpenAPI spec + Scalar docs ---------------------------------------------
+
+test("docs/openapi.json is valid OpenAPI 3 with the documented pieces", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const spec = JSON.parse(await readFile(join(root, "docs", "openapi.json"), "utf8"));
+  assert.ok(String(spec.openapi).startsWith("3."), "openapi version must be 3.x");
+  assert.equal(spec.info.title, "MoM Minutes API");
+  assert.ok(spec.paths["/api/v1/minutes"].post, "POST /api/v1/minutes must be documented");
+  assert.ok(spec.paths["/healthz"].get, "GET /healthz must be documented");
+  assert.ok(spec.paths["/readyz"].get, "GET /readyz must be documented");
+  assert.ok(spec.components.securitySchemes.apiKey, "apiKey security scheme required");
+  assert.equal(spec.components.securitySchemes.apiKey.in, "header");
+  assert.equal(spec.components.securitySchemes.apiKey.name, "X-API-Key");
+  for (const s of ["MinutesRequest", "AgendaRow", "MinutesResponse", "Summary", "ErrorEnvelope"]) {
+    assert.ok(spec.components.schemas[s], `schema ${s} required`);
+  }
+});
+
+test("GET /swagger.json serves the spec publicly", async () => {
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/swagger.json") as never, res as never, { server: { requireApiKey: true } });
+  assert.equal(result.status, 200);
+  assert.match(result.headers["content-type"] ?? "", /application\/json/);
+  const spec = JSON.parse(result.body);
+  assert.ok(spec.paths["/api/v1/minutes"].post);
+});
+
+test("GET /api/docs serves the Scalar page publicly", async () => {
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/api/docs") as never, res as never, { server: { requireApiKey: true } });
+  assert.equal(result.status, 200);
+  assert.match(result.body, /Scalar.createApiReference/);
+});
+
 test("fillAgendaRow fills the ERP columns, adds error when present, keeps keys", () => {
   const out = fillAgendaRow(
     { id: "1", agenda_head: "A", Attachment: "--" },

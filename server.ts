@@ -532,6 +532,22 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       return;
     }
 
+    // API docs: the machine-readable spec and the Scalar page. Both public —
+    // documenting the API must not require a key.
+    if (req.method === "GET" && path === "/swagger.json") {
+      const spec = readFileSync(join(ROOT, "docs", "openapi.json"), "utf8");
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(spec);
+      return;
+    }
+
+    if (req.method === "GET" && path === "/api/docs") {
+      const html = readFileSync(join(ROOT, "web", "scalar.html"), "utf8");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    }
+
     if (path === "/api/v1/minutes") {
       if (req.method !== "POST") {
         throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use POST for /api/v1/minutes.");
