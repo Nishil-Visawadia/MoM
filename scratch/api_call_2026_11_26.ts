@@ -23,7 +23,10 @@ const agenda = csvToObjects(csv).map((r) =>
 );
 
 const port = process.env.PORT ?? "8901";
+// Production contract: meetingId + meetingDate are required; the ERP does not
+// ask for the minutes doc (includeMinutesDoc stays off — web page only).
 const payload = JSON.stringify({
+  meetingId: "MTG-2026-11-26",
   meetingDate: "2026-11-26",
   transcript: vtt,
   agenda,
@@ -33,7 +36,17 @@ const payload = JSON.stringify({
 const started = Date.now();
 const res = await new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
   const r = request(
-    { host: "localhost", port, path: "/api/v1/minutes", method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) } },
+    {
+      host: "localhost",
+      port,
+      path: "/api/v1/minutes",
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(payload),
+        "X-Request-Id": "E2E-2026-11-26-27B",
+      },
+    },
     resolve,
   );
   r.on("error", reject);
@@ -57,7 +70,9 @@ const out = JSON.parse(text);
 mkdirSync(join(ROOT, "out"), { recursive: true });
 const outPath = join(ROOT, "out", "2026-11-26_api_response.json");
 writeFileSync(outPath, JSON.stringify(out, null, 2), "utf8");
-console.log(`engine: ${out.engine}, agenda rows: ${out.agenda.length}`);
+console.log(`status: ${out.status} | requestId: ${out.requestId} | meetingId: ${out.meetingId}`);
+console.log(`engine: ${out.engine} | model: ${out.model} | summary: ${JSON.stringify(out.summary)}`);
+console.log(`minutesDoc present (must be false): ${("minutesDoc" in out)}`);
 const filled = out.agenda.filter((r: Record<string, unknown>) => String(r.Discussions) !== "Not defined").length;
 const withResp = out.agenda.filter((r: Record<string, unknown>) => String(r.Responsibility) !== "Not defined").length;
 const withDec = out.agenda.filter((r: Record<string, unknown>) => String(r.Decision) !== "Not defined").length;
