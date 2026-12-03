@@ -89,6 +89,14 @@ node cli.ts --meeting all --input-dir D:\Projects\MoM --output-dir out --config 
 node server.ts                 # -> http://localhost:8000   (PORT=9000 to change the port)
 ```
 
+**Documentation (production):**
+- [`docs/API.md`](docs/API.md) — the **ERP integration guide** (auth, contract, curl/fetch
+  examples, error table, timing, retries, versioning)
+- [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) — **deploying on the 16 GB host PC** (model
+  choice, Ollama, systemd, firewall, Cloudflare tunnel, observability runbook)
+- **Interactive API reference (Scalar):** `GET /api/docs` · spec: `GET /swagger.json`
+  (`docs/openapi.json`)
+
 **Web page.** Open the URL, upload a `.vtt` transcript and an agenda — the ERP agenda
 **CSV** (`id, agenda_head, Attachment, Decision, Discussions, Responsibility, Continue in
 further meeting`), a JSON file, or one title per line — and optionally the true minutes for
@@ -96,56 +104,47 @@ a side-by-side comparison. Pick the engine / model / endpoint in the page (defau
 from `config.json`). The per-item D/D/R and a house-style minutes document render in the
 browser; the minutes can be downloaded as a `.doc` and the raw JSON response shown/copied.
 
-**`POST /api/v1/minutes`** — the versioned JSON API the upstream (ERP) software calls.
-Send the meeting transcript and its agenda as JSON; get the **same rows back with
-`Discussions`, `Decision` and `Responsibility` filled in**, plus a rendered minutes document.
+**`POST /api/v1/minutes`** — the production JSON API the upstream (ERP) software calls.
+Send `meetingId`, `meetingDate`, the VTT transcript and the agenda rows (the CSV as JSON
+objects); get the **same rows back with `Discussions`, `Decision` and `Responsibility`
+filled in**, wrapped in a production envelope (`status`, `requestId`, `engine`, `model`,
+`generatedAt`, `processingTimeMs`, `summary`, …). The minutes document is **not** part of
+the ERP contract — the web page opts in with `includeMinutesDoc: true`.
 
-Request:
 ```json
-{
-  "meetingDate": "2026-11-26",            // optional, echoed back (used in the minutes doc)
-  "transcript": "<full VTT text>",         // required
-  "agenda": [                              // required — the CSV converted to JSON rows:
-    { "id": "1339", "agenda_head": "Certificate Distribution Ceremony …",
-      "Attachment": "--", "Decision": "", "Discussions": "", "Responsibility": "",
-      "Continue in further meeting": "" }
-  ],
-  "engine": "local",                        // optional: "local" (LLM) | "extractive"
-  "model": "…", "endpoint": "…"             // optional overrides for config.json
-}
+// request
+{ "meetingId": "MTG-2026-11-26", "meetingDate": "2026-11-26",
+  "transcript": "<full VTT text>",
+  "agenda": [ { "id": "1339", "agenda_head": "Faculty Accolades", "Attachment": "--" } ] }
+
+// response 200 (abridged — see docs/API.md for the full contract)
+{ "status": "success", "requestId": "…", "meetingId": "MTG-2026-11-26",
+  "meetingDate": "2026-11-26", "engine": "local", "model": "qwen2.5:7b-instruct",
+  "generatedAt": "…", "processingTimeMs": 408612,
+  "summary": { "total": 22, "withDiscussion": 22, "withDecision": 13, "withResponsibility": 3 },
+  "agenda": [ { "id": "1339", "agenda_head": "Faculty Accolades", "Attachment": "--",
+                "Decision": "…", "Discussions": "…", "Responsibility": "…" } ] }
 ```
-`agenda` is defensive: row objects (the CSV shape, pointer read from `agenda_head`), an
-array of title strings, a JSON-array string, one title per line, or the raw CSV text all
-work. Windows-1252 mojibake in the rows (e.g. `"â€“"` for an en dash) is auto-repaired.
 
-Response `200`:
-```json
-{
-  "status": "ok",
-  "meetingDate": "2026-11-26",
-  "engine": "local",
-  "agenda": [
-    { "id": "1339", "agenda_head": "Certificate Distribution Ceremony …",
-      "Attachment": "--",
-      "Decision": "…", "Discussions": "…", "Responsibility": "…",
-      "Continue in further meeting": "" }
-  ],
-  "minutesDoc": "<house-style HTML minutes document>"
-}
-```
-Every input key is preserved; a field with no evidence is `"Not defined"`; a row the
-engine could not process carries an extra `error` key.
+**Auth:** one static `X-API-Key` header, set once in the ERP (generate: `openssl rand -hex
+32`). Configured in `config.json → server`: `apiKeys` (a list, for rotation) and
+`requireApiKey` (off on the LAN, **on through the tunnel**). A wrong key always 401s; a
+missing key 401s only when required. Probes and docs routes (`/healthz`, `/readyz`,
+`/swagger.json`, `/api/docs`) stay open.
 
-Errors use a standard envelope — `400 INVALID_JSON`, `413 PAYLOAD_TOO_LARGE` (50 MB cap),
-`422 VALIDATION_FAILED` (with `details`), `404 NOT_FOUND`, `405 METHOD_NOT_ALLOWED`,
-`500 INTERNAL` — as `{ "error": { "code": "…", "message": "…" } }`.
-`GET /healthz` returns `{ "status": "ok" }`. CORS is open (`Access-Control-Allow-Origin: *`)
-so the ERP frontend can call it cross-origin.
+**Errors:** every non-2xx body is `{ "status": "error", "requestId", "meetingId"?,
+"error": { "code", "message", "details"? } }` — `400 INVALID_JSON` · `401 UNAUTHORIZED` ·
+`413 PAYLOAD_TOO_LARGE` (50 MB cap) · `422 VALIDATION_FAILED` · `404 NOT_FOUND` ·
+`405 METHOD_NOT_ALLOWED` · `503 LLM_UNAVAILABLE` (model down, every row errored) ·
+`500 INTERNAL`. `X-Request-Id` traces a request end to end (inbound header respected).
 
-**Timing:** the `local` engine streams from the model server internally, but the full
-response is written only when extraction finishes — a 22-item meeting on a 27B model can
-take **several minutes to ~15**. Set the client's request timeout accordingly (browsers
-wait by default). Aborting the request aborts the LLM call.
+**Logging:** every request appends one JSON line to `logs/server.jsonl` (requestId,
+meetingId, engine, items, llmMs, status, error) plus a console line for the journal.
+
+**Timing:** the `local` engine streams internally but the response is written when
+extraction finishes — a 22-item meeting can take **several minutes to ~15**; use a client
+timeout of ≥ 10 minutes. `temperature` 0 makes the call idempotent (safe to retry on
+5xx/timeout). Aborting the request aborts the LLM call.
 
 `POST /api/extract` (the original flat `{ vtt, agenda, … }` shape) is kept for
 compatibility with the pre-v1 page.
@@ -207,15 +206,19 @@ src/
     local       tier 2: local LLM via an OpenAI-compatible /chat/completions endpoint
   agenda.ts     load agenda from agenda.json, else "Agenda ….doc", else the ERP agenda CSV
   csv.ts        CSV parsing (RFC-4180 subset) + Windows-1252 mojibake repair
+  logging.ts    one-line-per-request JSONL audit log (logs/server.jsonl)
   postprocess   normalize to "Not defined"; anti-hallucination name guard
   render/       json.ts (structured) + minutes.ts (house-style .doc)
   index.ts      runMeeting()/extractMeeting(): engine -> postprocess -> MeetingResult
   types.ts      shared types (Cue, Transcript, AgendaResult, ExtractionEngine)
 eval/           gold.ts (parse the .doc), metrics.ts, run.ts
-server.ts       zero-dep local web server (serves the page + POST /api/extract)
-web/            the upload page (vanilla HTML/CSS/JS, no build, no external assets)
+server.ts       zero-dep web server (page + production v1 API + auth + probes + docs)
+web/            the upload page + the Scalar API reference (no build, no external assets
+                beyond the Scalar CDN on the docs page)
+docs/           API.md (ERP integration guide), DEPLOYMENT.md (16 GB host runbook),
+                openapi.json (OpenAPI 3 spec served at /swagger.json)
 cli.ts          entry point
-config.json     engine + tuning
+config.json     engine + tuning + server (apiKeys / requireApiKey / logDir)
 ```
 `config.json` selects the engine; the `ExtractionEngine` interface is a provider-agnostic
 seam so the tiers stay swappable. The `local` engine makes **one call per meeting** (full
@@ -268,6 +271,10 @@ reasoning-token overhead).
 | `local.temperature`          | `0`               | sampling temperature                      |
 | `local.maxTokens`            | `8192`            | completion budget (raise for reasoning models) |
 | `local.timeoutMs`            | `300000`          | per-request timeout                       |
+| `local.apiKey`               | —                 | bearer key for the model server (Ollama's `OLLAMA_API_KEY`) |
+| `server.apiKeys`             | `[]`              | accepted `X-API-Key` values (a list, for zero-downtime rotation) |
+| `server.requireApiKey`       | `false`           | `true`: `/api/*` 401s without a key (tunnel mode) |
+| `server.logDir`              | `logs`            | where `server.jsonl` is written           |
 
 ## Phase 1 results (extractive, scored against the 2 gold minutes)
 | meeting    | located | resp recall (assigned) | resp fabricated |
