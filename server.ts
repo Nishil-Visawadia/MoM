@@ -427,18 +427,23 @@ function sendError(res: ServerResponse, err: unknown, requestId: string, meeting
   sendJson(res, 500, envelope("INTERNAL", "Internal server error."));
 }
 
-/** Read the request body, rejecting with 413 as soon as `limit` bytes are exceeded. */
+/** Read the request body, rejecting with 413 as soon as `limit` BYTES are exceeded.
+ *  The count is on raw bytes (not decoded characters — multibyte UTF-8 would
+ *  otherwise let several times the limit of memory through). */
 export function readBody(req: IncomingMessage, limit: number = MAX_BODY_BYTES): Promise<string> {
   return new Promise((resolve, reject) => {
-    let data = "";
+    let size = 0;
+    const chunks: Buffer[] = [];
     req.on("data", (c: Buffer) => {
-      data += c;
-      if (data.length > limit) {
+      size += c.length;
+      if (size > limit) {
         reject(new ApiError(413, "PAYLOAD_TOO_LARGE", `Request body exceeds the ${Math.round(limit / 1024 / 1024)} MB limit.`));
         req.destroy();
+        return;
       }
+      chunks.push(c);
     });
-    req.on("end", () => resolve(data));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
 }
@@ -465,7 +470,11 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
   // flows through the response, the log line, and the ERP's logs; else coin one.
   const inRid = req.headers["x-request-id"];
   const firstRid = Array.isArray(inRid) ? inRid[0] : inRid;
-  const requestId = typeof firstRid === "string" && firstRid.trim() ? firstRid.trim() : randomUUID();
+  // Only a safe charset (alphanumerics, '.', '_', '-', ':') is honored — anything
+  // else (newlines, spaces, unicode) would let a caller forge or inject lines in
+  // the console/journal log, so it is dropped for a fresh uuid.
+  const requestId =
+    typeof firstRid === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(firstRid) ? firstRid : randomUUID();
 
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");

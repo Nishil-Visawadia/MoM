@@ -208,8 +208,15 @@ read-only, so the steps below are manual — they take ~15 minutes.)
      ```bash
      curl -s https://ollama.nishilvisawadia.com/api/tags            # → 401/403 without the key
      ```
+     Note: this route exposes the **full Ollama API** (`/api/pull`, `/api/delete`, …), not
+     just chat — anyone who holds the key can pull or delete models on the host. Keep that
+     key in exactly two places (the host env and the dev PC's `config.json`) and treat it as
+     a trusted credential.
    - Never put the key in a URL. Rotate by adding the new key first, switching clients, then
      dropping the old one.
+   - **Scalar offline:** `web/scalar.html` loads `@scalar/api-reference` from the jsDelivr
+     CDN — the docs page needs internet on the host. If the host goes offline, download the
+     two dist files once into `web/vendor/` and point the two `<script>` tags at them.
 
 ## 8. The dev PC (outside the network)
 

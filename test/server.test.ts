@@ -366,6 +366,34 @@ test("readBody rejects an over-limit body with 413 PAYLOAD_TOO_LARGE", async () 
     e instanceof ApiError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE");
 });
 
+test("readBody measures the limit in BYTES, not decoded characters", async () => {
+  // 100 x "€" is 100 characters but 300 UTF-8 bytes: a character-counting cap
+  // would let 3x the bytes in. The cap must fire on bytes.
+  const { PassThrough } = await import("node:stream");
+  const stream = new PassThrough();
+  const p = readBody(stream as never, 100);
+  stream.write(Buffer.from("€".repeat(100), "utf8")); // 300 bytes
+  stream.end();
+  await assert.rejects(p, (e: unknown) =>
+    e instanceof ApiError && e.status === 413 && e.code === "PAYLOAD_TOO_LARGE");
+});
+
+test("handler rejects an X-Request-Id with unsafe characters (falls back to a uuid)", async () => {
+  // A newline in the inbound id would inject a line into the console/journal
+  // log; other odd bytes can fake the audit trail. Only a safe charset is kept.
+  const body = JSON.stringify({ ...V1_REQ, transcript: VTT, agenda: ["A"], engine: "extractive" });
+  const { res, result } = fakeRes();
+  await handler(
+    fakeReq("POST", "/api/v1/minutes", body, { "x-request-id": "bad\nINJECTED LINE" }) as never,
+    res as never,
+    { engine: "extractive" },
+  );
+  assert.equal(result.status, 200);
+  const rid = result.headers["x-request-id"] ?? "";
+  assert.ok(!rid.includes("\n"), "injected newline must not be echoed");
+  assert.match(rid, /^[A-Za-z0-9._:-]+$/);
+});
+
 // ---- OpenAPI spec + Scalar docs ---------------------------------------------
 
 test("docs/openapi.json is valid OpenAPI 3 with the documented pieces", async () => {
