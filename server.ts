@@ -1,14 +1,23 @@
 // Zero-dependency web server for the MoM extractor.
-//   node server.ts            ->  http://localhost:8000
+//   node server.ts            ->  http://localhost:8000   (PORT=… to change)
 //
 // Routes:
-//   GET  /                 the upload page (web/index.html)
+//   GET  /                 the manual-upload page (web/index.html)
 //   GET  /healthz          liveness probe -> { "status": "ok" }
-//   POST /api/v1/minutes   the versioned JSON API used by the upstream (ERP) software:
-//                          send { meetingDate?, transcript, agenda, engine?, model?, endpoint? },
-//                          get the same agenda rows back with Discussions/Decision/Responsibility
-//                          filled in, plus a house-style minutes document.
+//   GET  /readyz           readiness probe (pings the LLM when the local engine is configured)
+//   GET  /swagger.json     the OpenAPI 3 spec (docs/openapi.json) — public
+//   GET  /api/docs         the Scalar API reference (web/scalar.html) — public
+//   POST /api/v1/minutes   the production JSON API the upstream (ERP) software calls:
+//                          send { meetingId, meetingDate, transcript, agenda, … },
+//                          get the same agenda rows back with Discussions/Decision/
+//                          Responsibility filled in (production envelope; the minutes
+//                          doc is opt-in via includeMinutesDoc, web page only).
 //   POST /api/extract      the original unversioned endpoint (kept for compatibility).
+//
+// Production concerns: static X-API-Key auth (config.server — optional on the LAN,
+// required through the tunnel), X-Request-Id tracing (inbound header respected),
+// one JSON line per request in logs/server.jsonl (src/logging.ts), a 50 MB body cap,
+// and 503 LLM_UNAVAILABLE when the model endpoint is down.
 //
 // The endpoint runs the exact same extraction path as the CLI (extractive or local engine).
 // No npm dependencies.

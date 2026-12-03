@@ -105,8 +105,8 @@
       <textarea id="agenda" rows="6" spellcheck="false" placeholder='["Faculty Accolades", "GDPI (APG)"]&#10;—or—&#10;Faculty Accolades&#10;GDPI (APG)'></textarea>
     </label>
 
-    <label>Meeting date (optional, e.g. 2026-11-26)
-      <input type="text" id="meetingDate" placeholder="from your ERP system" spellcheck="false">
+    <label>Meeting date (required, e.g. 2026-11-26 — defaults to today)
+      <input type="text" id="meetingDate" placeholder="e.g. 2026-11-26" spellcheck="false">
     </label>
 
     <label>True minutes (optional, for comparison)
@@ -163,6 +163,7 @@
   var vtt = $("vtt"), agendaFile = $("agendaFile"), minutesFile = $("minutesFile");
   var agenda = $("agenda"), engine = $("engine"), model = $("model"), endpoint = $("endpoint");
   var meetingDate = $("meetingDate");
+  if (!meetingDate.value) meetingDate.value = new Date().toISOString().slice(0, 10);
   var go = $("go"), status = $("status"), errBox = $("error"), itemsBox = $("items");
   var docs = $("docs"), goldWrap = $("goldWrap"), genDoc = $("goldDoc"), goldDocIframe = $("goldDoc"), download = $("download");
   var raw = $("raw"), rawJson = $("rawJson"), copyJson = $("copyJson"), dlJson = $("dlJson");
@@ -267,8 +268,17 @@
     errBox.style.display = "none";
     go.disabled = true;
     setStatus("Generating… (the local LLM can take a minute or two)");
-    var payload = { transcript: vttText, agenda: agendaRows ? agendaRows : agenda.value, engine: engine.value };
-    if (meetingDate.value.trim()) payload.meetingDate = meetingDate.value.trim();
+    // The v1 contract requires meetingId + meetingDate; the page mints its own
+    // meeting id (the ERP sends its own record id) and defaults the date to today.
+    var meetingDateValue = meetingDate.value.trim() || new Date().toISOString().slice(0, 10);
+    var payload = {
+      meetingId: "WEB-" + Date.now(),
+      meetingDate: meetingDateValue,
+      transcript: vttText,
+      agenda: agendaRows ? agendaRows : agenda.value,
+      engine: engine.value,
+      includeMinutesDoc: true // the page is the only consumer of the minutes doc
+    };
     if (model.value.trim()) payload.model = model.value.trim();
     if (endpoint.value.trim()) payload.endpoint = endpoint.value.trim();
 

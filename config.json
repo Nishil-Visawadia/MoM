@@ -10,5 +10,9 @@
     "temperature": 0,
     "maxTokens": 32768,
     "timeoutMs": 1800000
+  },
+  "server": {
+    "apiKeys": [],
+    "requireApiKey": false
   }
 }
