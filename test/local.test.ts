@@ -115,6 +115,35 @@ test("local engine cancels the in-flight request when the caller's signal aborts
   assert.ok(res[0].error?.includes("aborted"));
 });
 
+test("local engine sends Authorization: Bearer only when an apiKey is configured", async () => {
+  const content = JSON.stringify([{ pointer: "A", discussion: "d", decision: "Not defined", responsibility: "Not defined" }]);
+  const captured: { headers?: unknown }[] = [];
+  const capturingFetch =
+    (body: unknown) =>
+    async (_url: string, init?: { headers?: unknown }) => {
+      captured.push({ headers: init?.headers });
+      return fakeFetch(body)("", init);
+    };
+
+  const withKey = new LocalEngine({
+    endpoint: "http://x/v1",
+    model: "m",
+    apiKey: "k",
+    fetchImpl: capturingFetch({ choices: [{ message: { content } }] }),
+  });
+  await withKey.extract(T, ["A"]);
+  assert.equal((captured[0].headers as Record<string, string>)["Authorization"], "Bearer k");
+
+  captured.length = 0;
+  const noKey = new LocalEngine({
+    endpoint: "http://x/v1",
+    model: "m",
+    fetchImpl: capturingFetch({ choices: [{ message: { content } }] }),
+  });
+  await noKey.extract(T, ["A"]);
+  assert.ok(!("Authorization" in (captured[0].headers as Record<string, string>)), "no Authorization header without apiKey");
+});
+
 test("local engine returns Not defined (with error) on an HTTP error", async () => {
   const engine = new LocalEngine({
     endpoint: "http://x/v1",

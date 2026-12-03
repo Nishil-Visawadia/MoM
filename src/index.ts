@@ -38,6 +38,7 @@ export function makeEngine(config: Config): ExtractionEngine {
     return new LocalEngine({
       endpoint: config.local.endpoint,
       model: config.local.model,
+      apiKey: config.local.apiKey,
       temperature: config.local.temperature,
       maxTokens: config.local.maxTokens,
       timeoutMs: config.local.timeoutMs,

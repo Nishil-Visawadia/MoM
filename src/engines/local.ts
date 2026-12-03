@@ -11,6 +11,8 @@ export interface LocalOpts {
   endpoint: string;
   /** e.g. qwen2.5:7b-instruct */
   model: string;
+  /** optional bearer token — sent as Authorization to the model server (e.g. OLLAMA_API_KEY) */
+  apiKey?: string;
   temperature?: number;
   maxTokens?: number;
   timeoutMs?: number;
@@ -150,9 +152,13 @@ export class LocalEngine implements ExtractionEngine {
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort);
     try {
+      // Bearer auth for the model server: only sent when configured (Ollama
+      // enforces OLLAMA_API_KEY once set; other servers accept it optionally).
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (this.opts.apiKey) headers["Authorization"] = `Bearer ${this.opts.apiKey}`;
       const res = (await doFetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           model: this.opts.model,
           temperature: this.opts.temperature ?? 0,
