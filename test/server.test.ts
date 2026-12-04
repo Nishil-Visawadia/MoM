@@ -7,12 +7,6 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  handleExtract,
-  parseAgenda,
-  handleMinutesV1,
-  normalizeAgenda,
-  pointerOfRow,
-  fillAgendaRow,
   checkApiKey,
   checkLlmHealth,
   handler,
@@ -20,8 +14,16 @@ import {
   clientIp,
   readLogTail,
   routeBanner,
-  ApiError,
 } from "../server.ts";
+import {
+  ApiError,
+  fillAgendaRow,
+  handleExtract,
+  handleMinutesV1,
+  normalizeAgenda,
+  parseAgenda,
+  pointerOfRow,
+} from "../src/minutes.ts";
 import type { Config } from "../src/index.ts";
 
 // Minimal fakes for calling the HTTP handler in-process (no real sockets).
@@ -91,6 +93,13 @@ test("parseAgenda accepts a JSON array, JSON string, and one-per-line text", () 
   assert.deepEqual(parseAgenda('["A", "B"]'), ["A", "B"]);
   assert.deepEqual(parseAgenda("1. A\n2) B\nC"), ["A", "B", "C"]);
   assert.deepEqual(parseAgenda(""), []);
+});
+
+test("parseAgenda normalizes raw ERP CSV text through the shared normalizer", () => {
+  // one implementation of agenda parsing: the legacy endpoint must accept the
+  // same CSV text the v1 endpoint does (same rows, same pointer column)
+  const csv = "id,agenda_head,Decision\r\n1339,Faculty Accolades,\r\n1348,GDPI (APG),\r\n";
+  assert.deepEqual(parseAgenda(csv), ["Faculty Accolades", "GDPI (APG)"]);
 });
 
 // ---- v1 API ----------------------------------------------------------------
@@ -540,6 +549,25 @@ test("routeBanner lists every route with the LAN base url", () => {
     assert.ok(banner.includes(`http://192.168.1.20:8000${p === "/" ? "" : p}`), `banner must list ${p}`);
   }
   assert.ok(banner.includes("192.168.1.20"));
+});
+
+test("the audit line counts bytesOut in BYTES, not characters", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "mom-obs-"));
+  const { writeFile } = await import("node:fs/promises");
+  // seed one entry whose JSON carries multibyte UTF-8 (3 chars, 9 bytes)
+  await writeFile(
+    join(logDir, "server.jsonl"),
+    JSON.stringify({ ts: "t", requestId: "seed", ip: "€€€", method: "GET", path: "/x", httpStatus: 200 }) + "\n",
+    "utf8",
+  );
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/api/logs") as never, res as never, { server: { logDir } });
+  assert.equal(result.status, 200);
+  const lines = (await readFile(join(logDir, "server.jsonl"), "utf8")).trim().split("\n");
+  const entry = JSON.parse(lines[lines.length - 1]);
+  assert.equal(entry.path, "/api/logs");
+  assert.ok(Buffer.byteLength(result.body, "utf8") > result.body.length, "fixture must be multibyte");
+  assert.equal(entry.bytesOut, Buffer.byteLength(result.body, "utf8"));
 });
 
 test("real socket: a request lands in /api/logs with the client ip", async () => {

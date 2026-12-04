@@ -6,3 +6,4 @@ logs/
 .superpowers/
 *.docx
 scratch/
+.claude/skills/
