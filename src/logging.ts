@@ -18,6 +18,7 @@ import { join } from "node:path";
 export interface RequestLogEntry {
   ts: string; // ISO-8601 timestamp of when the request finished
   requestId: string; // uuid (or the ERP's inbound X-Request-Id, when sent)
+  ip: string; // the calling machine's address (cf-connecting-ip through the tunnel)
   method: string; // "GET" | "POST" | ...
   path: string; // the request path as received
   httpStatus: number; // the HTTP status that was sent back

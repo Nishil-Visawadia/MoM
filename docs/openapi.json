@@ -86,6 +86,59 @@
         }
       }
     },
+    "/api/logs": {
+      "get": {
+        "operationId": "requestLog",
+        "summary": "Recent request log (operations)",
+        "description": "The last `limit` audit lines from `logs/server.jsonl` (time, client IP, method, path, status, duration, meeting). One line per request; the observability page at `/logs` renders this. OPERATIONS ONLY — not part of the ERP contract.",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": { "type": "integer", "default": 200, "minimum": 1, "maximum": 1000 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The recent entries, oldest first.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "const": "ok" },
+                    "count": { "type": "integer" },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "ts": { "type": "string", "format": "date-time" },
+                          "requestId": { "type": "string" },
+                          "ip": { "type": "string" },
+                          "method": { "type": "string" },
+                          "path": { "type": "string" },
+                          "httpStatus": { "type": "integer" },
+                          "ms": { "type": "integer" },
+                          "bytesIn": { "type": "integer" },
+                          "bytesOut": { "type": "integer" },
+                          "meetingId": { "type": "string" },
+                          "engine": { "type": "string" },
+                          "items": { "type": "integer" },
+                          "llmMs": { "type": "integer" },
+                          "error": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "No valid X-API-Key (when requireApiKey is on).", "$ref": "#/components/responses/StandardError" }
+        }
+      }
+    },
     "/healthz": {
       "get": {
         "operationId": "liveness",

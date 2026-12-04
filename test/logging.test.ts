@@ -12,6 +12,7 @@ import { createRequestLogger, type RequestLogEntry } from "../src/logging.ts";
 const FULL_ENTRY: RequestLogEntry = {
   ts: "2026-12-02T12:00:00.000Z",
   requestId: "req-1",
+  ip: "192.168.1.50",
   method: "POST",
   path: "/api/v1/minutes",
   httpStatus: 200,

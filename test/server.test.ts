@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createServer, request } from "node:http";
+import { readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   handleExtract,
   parseAgenda,
@@ -13,6 +17,9 @@ import {
   checkLlmHealth,
   handler,
   readBody,
+  clientIp,
+  readLogTail,
+  routeBanner,
   ApiError,
 } from "../server.ts";
 import type { Config } from "../src/index.ts";
@@ -433,6 +440,124 @@ test("handler rejects an X-Request-Id with unsafe characters (falls back to a uu
   const rid = result.headers["x-request-id"] ?? "";
   assert.ok(!rid.includes("\n"), "injected newline must not be echoed");
   assert.match(rid, /^[A-Za-z0-9._:-]+$/);
+});
+
+// ---- observability: client ip, /api/logs, /logs page, route banner -----------
+
+function withSocket(remoteAddress: string, headers: Record<string, string> = {}): unknown {
+  const req = fakeReq("GET", "/x", undefined, headers);
+  (req as { socket?: unknown }).socket = { remoteAddress };
+  return req;
+}
+
+test("clientIp uses the socket peer for LAN clients and ignores a spoofed cf-connecting-ip", () => {
+  assert.equal(
+    clientIp(withSocket("192.168.1.50", { "cf-connecting-ip": "9.9.9.9" }) as never),
+    "192.168.1.50",
+    "a non-loopback peer must not be replaced by the header",
+  );
+});
+
+test("clientIp trusts cf-connecting-ip only when the peer is loopback (the tunnel)", () => {
+  assert.equal(clientIp(withSocket("::1", { "cf-connecting-ip": "5.6.7.8" }) as never), "5.6.7.8");
+  assert.equal(clientIp(withSocket("127.0.0.1", { "cf-connecting-ip": "5.6.7.8" }) as never), "5.6.7.8");
+  // a bogus header value is dropped, the peer is kept
+  assert.equal(clientIp(withSocket("127.0.0.1", { "cf-connecting-ip": "not-an-ip" }) as never), "127.0.0.1");
+});
+
+test("handler writes the client ip into the JSONL audit line", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "mom-obs-"));
+  const body = JSON.stringify({ ...V1_REQ, transcript: VTT, agenda: ["A"], engine: "extractive" });
+  const { res } = fakeRes();
+  await handler(
+    ((): unknown => {
+      const r = fakeReq("POST", "/api/v1/minutes", body);
+      (r as { socket?: unknown }).socket = { remoteAddress: "192.168.1.50" };
+      return r;
+    })() as never,
+    res as never,
+    { engine: "extractive", server: { logDir } },
+  );
+  const lines = (await readFile(join(logDir, "server.jsonl"), "utf8")).trim().split("\n");
+  const entry = JSON.parse(lines[lines.length - 1]);
+  assert.equal(entry.ip, "192.168.1.50");
+});
+
+test("readLogTail returns the last N parsed entries and skips malformed lines", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "mom-obs-"));
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    join(logDir, "server.jsonl"),
+    JSON.stringify({ n: 1 }) + "\nnot json\n" + JSON.stringify({ n: 2 }) + "\n" + JSON.stringify({ n: 3 }) + "\n",
+    "utf8",
+  );
+  assert.deepEqual(readLogTail(logDir, 2), [{ n: 2 }, { n: 3 }]);
+  assert.deepEqual(readLogTail(logDir, 100), [{ n: 1 }, { n: 2 }, { n: 3 }]);
+  assert.deepEqual(readLogTail(join(logDir, "missing"), 10), []);
+});
+
+test("GET /api/logs returns the recent audit entries as JSON", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "mom-obs-"));
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(
+    join(logDir, "server.jsonl"),
+    JSON.stringify({ ts: "t", requestId: "r1", method: "POST", path: "/api/v1/minutes", httpStatus: 200, ip: "192.168.1.50" }) + "\n",
+    "utf8",
+  );
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/api/logs") as never, res as never, { server: { logDir } });
+  assert.equal(result.status, 200);
+  const body = JSON.parse(result.body);
+  assert.equal(body.status, "ok");
+  assert.equal(body.entries.length, 1);
+  assert.equal(body.entries[0].ip, "192.168.1.50");
+  assert.equal(body.entries[0].path, "/api/v1/minutes");
+});
+
+test("GET /api/logs requires the key when requireApiKey is on (it is an /api/* route)", async () => {
+  const config = { server: { apiKeys: ["secret"], requireApiKey: true } };
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/api/logs") as never, res as never, config);
+  assert.equal(result.status, 401);
+  assert.equal(JSON.parse(result.body).error.code, "UNAUTHORIZED");
+  const ok = fakeRes();
+  await handler(fakeReq("GET", "/api/logs", undefined, { "x-api-key": "secret" }) as never, ok.res as never, { ...config, server: { ...config.server, logDir: await mkdtemp(join(tmpdir(), "mom-obs-")) } });
+  assert.equal(ok.result.status, 200);
+});
+
+test("GET /logs serves the observability page", async () => {
+  const { res, result } = fakeRes();
+  await handler(fakeReq("GET", "/logs") as never, res as never, {});
+  assert.equal(result.status, 200);
+  assert.match(result.headers["content-type"] ?? "", /text\/html/);
+  assert.match(result.body, /Observability/i);
+  assert.match(result.body, /\/api\/logs/);
+});
+
+test("routeBanner lists every route with the LAN base url", () => {
+  const banner = routeBanner(8000, ["192.168.1.20"]);
+  for (const p of ["/", "/healthz", "/readyz", "/logs", "/api/logs", "/swagger.json", "/api/docs", "/api/v1/minutes", "/api/extract"]) {
+    assert.ok(banner.includes(`http://192.168.1.20:8000${p === "/" ? "" : p}`), `banner must list ${p}`);
+  }
+  assert.ok(banner.includes("192.168.1.20"));
+});
+
+test("real socket: a request lands in /api/logs with the client ip", async () => {
+  const logDir = await mkdtemp(join(tmpdir(), "mom-obs-"));
+  const server = createServer((req, res) => void handler(req, res, { server: { logDir } }));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as { port: number }).port;
+  try {
+    await fetch(`http://127.0.0.1:${port}/healthz`);
+    const logs = await fetch(`http://127.0.0.1:${port}/api/logs`).then((r) => r.json());
+    const line = logs.entries.find((e: { path: string }) => e.path === "/healthz");
+    assert.ok(line, "the healthz request must be in the log");
+    assert.equal(line.ip, "127.0.0.1");
+    assert.equal(line.httpStatus, 200);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 // ---- OpenAPI spec + Scalar docs ---------------------------------------------

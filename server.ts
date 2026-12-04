@@ -7,6 +7,8 @@
 //   GET  /readyz           readiness probe (pings the LLM when the local engine is configured)
 //   GET  /swagger.json     the OpenAPI 3 spec (docs/openapi.json) — public
 //   GET  /api/docs         the Scalar API reference (web/scalar.html) — public
+//   GET  /logs             the observability page (web/logs.html) — request log + endpoints
+//   GET  /api/logs         the recent request log as JSON (key-gated when requireApiKey is on)
 //   POST /api/v1/minutes   the production JSON API the upstream (ERP) software calls:
 //                          send { meetingId, meetingDate, transcript, agenda, … },
 //                          get the same agenda rows back with Discussions/Decision/
@@ -25,6 +27,7 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { networkInterfaces } from "node:os";
 import { dirname, join, isAbsolute } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseTranscript } from "./src/vtt.ts";
@@ -398,6 +401,70 @@ function resolveLogDir(config: Config): string {
   return isAbsolute(dir) ? dir : join(ROOT, dir);
 }
 
+/**
+ * The client address for the audit log: the direct socket peer, with one
+ * exception — when the peer is loopback the request arrived through the
+ * Cloudflare tunnel on the same host, and `cf-connecting-ip` then carries the
+ * real client's IP. From a non-loopback peer that header is spoofable, so it
+ * is ignored and the peer is kept.
+ */
+export function clientIp(req: IncomingMessage): string {
+  const peer = (req.socket as { remoteAddress?: string } | undefined)?.remoteAddress ?? "";
+  if (peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1") {
+    const cf = req.headers["cf-connecting-ip"];
+    const v = Array.isArray(cf) ? cf[0] : cf;
+    if (typeof v === "string" && isPlausibleIp(v)) return v;
+  }
+  return peer;
+}
+
+function isPlausibleIp(v: string): boolean {
+  if (/^(\d{1,3}\.){3}\d{1,3}$/.test(v)) return v.split(".").every((o) => Number(o) <= 255);
+  return v.length <= 45 && /^([0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}$/.test(v);
+}
+
+/** The last `limit` parsed entries of <logDir>/server.jsonl (malformed lines skipped). */
+export function readLogTail(logDir: string, limit: number): Record<string, unknown>[] {
+  let text: string;
+  try {
+    text = readFileSync(join(logDir, "server.jsonl"), "utf8");
+  } catch {
+    return []; // no log file yet (or unreadable) — an empty history, not an error
+  }
+  const lines = text.split("\n").filter(Boolean);
+  const out: Record<string, unknown>[] = [];
+  for (let i = Math.max(0, lines.length - limit); i < lines.length; i++) {
+    try {
+      out.push(JSON.parse(lines[i]));
+    } catch {
+      /* a torn/truncated last line (logrotate copytruncate) is skipped */
+    }
+  }
+  return out;
+}
+
+/** Every route, with a base URL, printed to the console at startup. */
+export function routeBanner(port: number, lanIps: string[]): string {
+  const host = lanIps[0] ?? "localhost";
+  const base = `http://${host}:${port}`;
+  const r = (method: string, path: string, note: string) =>
+    `  ${method.padEnd(4)} ${base}${path}  — ${note}`;
+  return [
+    `MoM server — listening on all interfaces (any 192.168.*.* IP), port ${port}`,
+    `Open endpoints (verify each from another machine on the network):`,
+    r("GET", "/", "manual-upload page"),
+    r("GET", "/healthz", "liveness probe"),
+    r("GET", "/readyz", "readiness probe (pings the LLM)"),
+    r("GET", "/logs", "observability page (request log + endpoints)"),
+    r("GET", "/api/logs", "recent request log (JSON; ?limit=200)"),
+    r("GET", "/swagger.json", "OpenAPI 3 spec"),
+    r("GET", "/api/docs", "Scalar API reference"),
+    r("POST", "/api/v1/minutes", "production minutes API (the ERP calls this)"),
+    r("POST", "/api/extract", "legacy extract endpoint"),
+    ...(lanIps.length > 1 ? [`(other LAN addresses: ${lanIps.slice(1).join(", ")})`] : []),
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------------------
 // HTTP plumbing
 // ---------------------------------------------------------------------------
@@ -571,6 +638,24 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       return;
     }
 
+    // Observability data endpoint: the recent audit lines as JSON. It is an
+    // /api/* route, so it is key-gated whenever requireApiKey is on — the log
+    // shows who hit what, and that must not be public through the tunnel.
+    if (req.method === "GET" && path === "/api/logs") {
+      const want = parseInt(url.searchParams.get("limit") ?? "200", 10);
+      const limit = Math.min(Number.isFinite(want) ? want : 200, 1000);
+      const entries = readLogTail(resolveLogDir(config), limit);
+      sendJson(res, 200, { status: "ok", count: entries.length, entries });
+      return;
+    }
+
+    if (req.method === "GET" && path === "/logs") {
+      const html = readFileSync(join(ROOT, "web", "logs.html"), "utf8");
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    }
+
     if (path === "/api/v1/minutes") {
       if (req.method !== "POST") {
         throw new ApiError(405, "METHOD_NOT_ALLOWED", "Use POST for /api/v1/minutes.");
@@ -625,6 +710,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
     logRequest({
       ts: new Date().toISOString(),
       requestId,
+      ip: clientIp(req),
       method: req.method ?? "",
       path,
       httpStatus,
@@ -641,12 +727,25 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
   }
 }
 
+/** The machine's non-internal IPv4 addresses, for the startup banner. */
+export function lanAddresses(): string[] {
+  const ifaces = networkInterfaces();
+  const out: string[] = [];
+  for (const list of Object.values(ifaces)) {
+    for (const i of list ?? []) {
+      if (i.family === "IPv4" && !i.internal) out.push(i.address);
+    }
+  }
+  return [...new Set(out)];
+}
+
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
   const port = parseInt(process.env.PORT ?? "8000", 10);
+  // No host argument: bind all interfaces, so every 192.168.*.* machine on the
+  // network can hit the endpoints (the host firewall still decides who gets in).
   createServer(handler).listen(port, () => {
-    console.log(`MoM minutes page:  http://localhost:${port}`);
-    console.log(`API: POST http://localhost:${port}/api/v1/minutes  (health: GET /healthz)`);
+    console.log(routeBanner(port, lanAddresses()));
     console.log(`config: ${join(ROOT, "config.json")}  (engine/model can be overridden in the page)`);
   });
 }

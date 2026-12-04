@@ -36,8 +36,8 @@ the ERP goes live. **Ship qwen2.5:7b-instruct unless the eval says otherwise.**
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y curl git openssl lsb-release
 
-# firewall (see §6) — allow only the LAN subnet on 8000; keep 11434 loopback-only
-sudo ufw allow from 192.168.1.0/24 to any port 8000 proto tcp
+# firewall (see §6) — allow the whole 192.168.*.* LAN range on 8000; keep 11434 loopback-only
+sudo ufw allow from 192.168.0.0/16 to any port 8000 proto tcp
 sudo ufw enable
 ```
 
@@ -81,8 +81,11 @@ route is live (§7) this key is the only thing standing between the internet and
 
 ```bash
 # on the host PC, as a dedicated user (e.g. mom) — clone the private repo
-git clone git@github.com:Nishil-Visawadia/MoM.git /opt/mom
+git clone --filter=blob:none --sparse git@github.com:Nishil-Visawadia/MoM.git /opt/mom
 cd /opt/mom
+# the host only needs the server, not the meeting archive or dev artifacts
+# (root-level files like server.ts/cli.ts/config.json come in automatically):
+git sparse-checkout set src web docs test eval
 ```
 
 Edit `config.json` for the host (LLM is local now — `127.0.0.1`):
@@ -153,7 +156,8 @@ systemctl status mom-server
 journalctl -u mom-server -f        # live logs (every request also lands in logs/server.jsonl)
 ```
 
-**Firewall posture** (set in §2): only the LAN subnet reaches `:8000`; Ollama's `:11434`
+**Firewall posture** (set in §2): any `192.168.*.*` machine reaches `:8000` (the server
+binds all interfaces — see the endpoint list it prints at startup); Ollama's `:11434`
 stays **loopback-only** (`OLLAMA_HOST=127.0.0.1` is Ollama's default — never change it).
 The internet reaches both only through the Cloudflare tunnel, which the OS firewall cannot
 bypass.
@@ -239,8 +243,9 @@ same network.
 
 | question | command |
 |---|---|
+| Who hit the API, when, and what got back | open `http://<host-ip>:8000/logs` — the observability page: time, calling IP, endpoint, status, duration per request (auto-refreshes; data: `GET /api/logs`) |
 | Is the server up / what is it doing | `systemctl status mom-server` · `journalctl -u mom-server -f` |
-| What did the ERP ask for | `tail -f /opt/mom/logs/server.jsonl` (one JSON line per request: requestId, meetingId, engine, items, llmMs, status, error) |
+| What did the ERP ask for | `tail -f /opt/mom/logs/server.jsonl` (one JSON line per request: ip, requestId, meetingId, engine, items, llmMs, status, error) |
 | Is the model reachable | `curl -s localhost:8000/readyz` |
 | RAM | `free -m` (steady state ≈ 8 GB used with the 7B resident) |
 | What is loaded in the model | `ollama ps` (one line while a meeting is being processed) |
@@ -280,6 +285,8 @@ curl -s localhost:8000/readyz
 - [ ] `node --version` ≥ 23.6
 - [ ] `ollama ps` shows qwen2.5:7b-instruct loads; `free -m` leaves ≥ 4 GB free
 - [ ] `curl localhost:8000/readyz` → `ready`, `llm.reachable: true`
+- [ ] the startup banner lists every endpoint with the host's LAN IP; each one answers from the dev PC
+- [ ] `http://<host-ip>:8000/logs` shows the requests with time + calling IP
 - [ ] `server.jsonl` gets a line per request
 - [ ] tunnel live; `requireApiKey: true`; `401` without the key, `200` with it
 - [ ] `ollama.…` refuses calls without the Bearer key

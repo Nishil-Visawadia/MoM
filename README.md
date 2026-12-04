@@ -96,6 +96,8 @@ node server.ts                 # -> http://localhost:8000   (PORT=9000 to change
   choice, Ollama, systemd, firewall, Cloudflare tunnel, observability runbook)
 - **Interactive API reference (Scalar):** `GET /api/docs` · spec: `GET /swagger.json`
   (`docs/openapi.json`)
+- **Observability:** `GET /logs` — the request log (time, calling IP, endpoint, status,
+  duration; auto-refreshes) · data: `GET /api/logs` (JSON; key-gated like the API)
 
 **Web page.** Open the URL, upload a `.vtt` transcript and an agenda — the ERP agenda
 **CSV** (`id, agenda_head, Attachment, Decision, Discussions, Responsibility, Continue in
