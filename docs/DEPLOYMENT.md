@@ -80,12 +80,12 @@ route is live (§7) this key is the only thing standing between the internet and
 ## 5. Install the MoM server
 
 ```bash
-# on the host PC, as a dedicated user (e.g. mom) — clone the private repo
-git clone --filter=blob:none --sparse git@github.com:Nishil-Visawadia/MoM.git /opt/mom
+# on the host PC, as a dedicated user (e.g. mom) — clone the private repo.
+# The repo HEAD is exactly the production set (server, src, web, docs, tests,
+# eval, config); the local meeting archive and dev artifacts are gitignored, so
+# a plain checkout already contains only what the server runs.
+git clone --filter=blob:none git@github.com:Nishil-Visawadia/MoM.git /opt/mom
 cd /opt/mom
-# the host only needs the server, not the meeting archive or dev artifacts
-# (root-level files like server.ts/cli.ts/config.json come in automatically):
-git sparse-checkout set src web docs test eval
 ```
 
 Edit `config.json` for the host (LLM is local now — `127.0.0.1`):

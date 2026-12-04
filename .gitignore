@@ -4,6 +4,14 @@ out/
 logs/
 .playwright-mcp/
 .superpowers/
+.claude/
 *.docx
 scratch/
-.claude/skills/
+
+# Meeting archive — kept locally as YYYY-MM-DD folders (transcript + agenda +
+# polished minutes), not shipped to the production host: the commit is the
+# server itself.
+20[0-9][0-9]-[0-9][0-9]-[0-9][0-9]/
+
+# Dev process artifacts (plans/specs from the superpowers workflow)
+docs/superpowers/

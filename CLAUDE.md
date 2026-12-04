@@ -4,10 +4,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-This is **not a code project**. It is a **Minutes of Meeting (MoM) archive** — the working
-minutes for recurring faculty meetings at a business school (WeSchool / Welingkar, PMV school).
-There is no build, test, or lint tooling. The unit of work is "one meeting": given a raw
-recording transcript, produce a polished minutes document.
+A **production-grade, zero-npm-dependency TypeScript server and CLI** (Node ≥23.6 native
+type-stripping; no build step) for the recurring faculty meetings of a business school
+(WeSchool / Welingkar, PMV school). Given a raw recording transcript (WebVTT) plus an agenda,
+it fills in **Discussion / Decision / Responsibility** per agenda item and renders a polished
+house-style minutes document, exposed as a JSON API (`POST /api/v1/minutes`) for the upstream
+ERP. `node server.ts` serves the API, web pages, and probes; `node cli.ts` processes meeting
+folders; `node --test "test/**/*.test.ts"` runs the suite.
+
+**The meeting archive is local-only.** Each meeting still lives in a top-level `YYYY-MM-DD`
+folder holding the two files described below, but those folders are **gitignored**: the commit
+is the production server set (what the host PC runs), not the archive. Locally the folders feed
+`cli.ts`/`eval/` and remain the reference for the house style and the evaluation gold.
 
 ## Folder and file conventions
 
