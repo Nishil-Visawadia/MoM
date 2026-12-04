@@ -5,4 +5,4 @@ logs/
 .playwright-mcp/
 .superpowers/
 *.docx
-scratch/*.png
+scratch/
