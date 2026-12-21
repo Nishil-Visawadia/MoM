@@ -70,6 +70,7 @@ Then in the ERP, set one request header forever: `X-API-Key: 9f2c1a4b…`
 | `meetingDate` | yes | meeting date (ISO, `YYYY-MM-DD`) — echoed back |
 | `transcript` | yes | the full WebVTT text exported by the meeting recorder |
 | `agenda` | yes | the `meeting_agenda.csv` rows as JSON objects, in meeting order. Every key you send is **echoed back unchanged**; each row needs a non-empty `agenda_head` |
+| `includeMinutesDoc` | no | include the rendered minutes document (`minutesDoc`) in the response. **Defaults to `true`** — send `false` only if you want the raw rows without the document |
 | `X-Request-Id` *(header, optional)* | — | your own trace id; echoed in the response header, the payload and the server log. Omit it and the server generates a UUID |
 
 Body limit: **50 MB** (a full meeting transcript is well under 1 MB).
@@ -98,12 +99,21 @@ Body limit: **50 MB** (a full meeting transcript is well under 1 MB).
       "Discussions": "Faculty accolades were announced; …",
       "Responsibility": "Not defined"
     }
-  ]
+  ],
+  "minutesDoc": "<center><strong>Minutes of Faculty Meeting</strong></center><br><br><center><strong>Date: 26-Nov-2026</strong></center>…"
 }
 ```
 
 - Row keys keep **CSV casing** (`Decision`, `Discussions`, `Responsibility`) so the values
   can be written straight back into your columns.
+- **`minutesDoc`** is the rendered minutes document for the meeting, in the house style of
+  the existing `Meeting_Minutes_Report …` files. It is **included in every response by
+  default** (opt out with `"includeMinutesDoc": false`). Two things to know:
+  - It is an **HTML string**, not a binary Word file — the house `.doc` minutes are HTML
+    files wearing a `.doc` name. Save the string as `Meeting_Minutes_Report 26 Nov 2026.doc`
+    and it opens in Word/browsers as-is; or render it directly (iframe `srcdoc`, browser tab).
+  - The `agenda` rows remain the machine-readable source of truth; `minutesDoc` is the
+    presentation of the same result.
 - A field with no evidence in the transcript is the string **`"Not defined"`** — never empty,
   never invented. `summary` counts rows that came back with real content.
 - A row the engine could not process carries an extra `error` key while the other rows are
@@ -174,6 +184,8 @@ if (!res.ok) throw new Error(`${body.error.code}: ${body.error.message}`);
 for (const row of body.agenda) {
   writeBackToErp(row.id, row.Discussions, row.Decision, row.Responsibility);
 }
+// body.minutesDoc — the rendered minutes document (HTML). Save as
+// `Meeting_Minutes_Report <D Mon YYYY>.doc` to file it like the existing minutes.
 ```
 
 ## 6. Timing & retries

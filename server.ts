@@ -12,8 +12,8 @@
 //   POST /api/v1/minutes   the production JSON API the upstream (ERP) software calls:
 //                          send { meetingId, meetingDate, transcript, agenda, … },
 //                          get the same agenda rows back with Discussions/Decision/
-//                          Responsibility filled in (production envelope; the minutes
-//                          doc is opt-in via includeMinutesDoc, web page only).
+//                          Responsibility filled in, plus the rendered minutes document
+//                          (minutesDoc, HTML) — omitted only on includeMinutesDoc: false.
 //   POST /api/extract      the original unversioned endpoint (kept for compatibility).
 //
 // Production concerns: static X-API-Key auth (config.server — optional on the LAN,

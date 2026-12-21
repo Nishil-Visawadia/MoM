@@ -292,9 +292,8 @@
           },
           "includeMinutesDoc": {
             "type": "boolean",
-            "default": false,
-            "description": "WEB PAGE ONLY — not part of the ERP contract. When true, adds a rendered minutes document (HTML) to the response.",
-            "x-internal": true
+            "default": true,
+            "description": "Include the rendered minutes document (HTML) in the response. Defaults to true; set false to omit it."
           }
         }
       },
@@ -382,8 +381,7 @@
           },
           "minutesDoc": {
             "type": "string",
-            "description": "WEB PAGE ONLY (x-internal): rendered minutes document (HTML). Present only when the request set includeMinutesDoc: true. Not part of the ERP contract.",
-            "x-internal": true
+            "description": "The rendered minutes document (HTML, house style) for the meeting — the polished `Meeting_Minutes_Report …` document as text. Included by default; present unless the request set includeMinutesDoc: false. It is HTML wearing a .doc name (same as the existing minutes files): save the string as `<name>.doc` to file it, or render it directly in a browser/iframe. The agenda rows remain the machine-readable source of truth."
           }
         }
       },

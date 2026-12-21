@@ -71,13 +71,15 @@ envelope.
   "generatedAt": "…", "processingTimeMs": 408612,
   "summary": { "total": 22, "withDiscussion": 22, "withDecision": 13, "withResponsibility": 3 },
   "agenda": [ { "id": "1339", "agenda_head": "Faculty Accolades", "Attachment": "--",
-                "Decision": "…", "Discussions": "…", "Responsibility": "…" } ] }
+                "Decision": "…", "Discussions": "…", "Responsibility": "…" } ],
+  "minutesDoc": "<center><strong>Minutes of Faculty Meeting</strong></center>…" }
 ```
 
 - The agenda accepts ERP row objects, title strings, a JSON array, one title per line, or raw
   ERP CSV text. `engine`, `model`, `endpoint` may override the config per request.
-- The minutes document is **not** part of the ERP contract — the web page opts in with
-  `includeMinutesDoc: true` (a rendered HTML page).
+- The response carries the rendered minutes document in **`minutesDoc`** (HTML, house style —
+  save as `<name>.doc` to file it) **by default**; send `"includeMinutesDoc": false` to get
+  only the rows.
 - **Errors:** every non-2xx body is `{ "status": "error", "requestId", "meetingId"?,
   "error": { "code", "message", "details"? } }` — `400 INVALID_JSON` · `401 UNAUTHORIZED` ·
   `413 PAYLOAD_TOO_LARGE` (50 MB cap) · `422 VALIDATION_FAILED` · `404 NOT_FOUND` ·

@@ -159,17 +159,17 @@ test("handleMinutesV1 returns the production envelope", async () => {
     assert.equal(typeof r.Responsibility, "string");
     assert.ok(String(r.Discussions).trim().length > 0);
   }
-  // the minutes doc is opt-in — absent by default
-  assert.ok(!("minutesDoc" in out));
+  // the minutes doc is in the response by default
+  assert.match(out.minutesDoc, /Minutes of Faculty Meeting/);
 });
 
-test("handleMinutesV1 minutesDoc present only when includeMinutesDoc is true", async () => {
+test("handleMinutesV1 includes minutesDoc by default; includeMinutesDoc: false omits it", async () => {
   const base = { ...V1_REQ, transcript: VTT, agenda: ["Faculty Accolades"], engine: "extractive" };
-  const off = await handleMinutesV1(base, {}, undefined, "r1");
+  const def = await handleMinutesV1(base, {}, undefined, "r1");
+  assert.match(def.minutesDoc ?? "", /Minutes of Faculty Meeting/);
+  assert.match(def.minutesDoc ?? "", /26-Nov-2026/);
+  const off = await handleMinutesV1({ ...base, includeMinutesDoc: false }, {}, undefined, "r2");
   assert.ok(!("minutesDoc" in off));
-  const on = await handleMinutesV1({ ...base, includeMinutesDoc: true }, {}, undefined, "r2");
-  assert.match(on.minutesDoc ?? "", /Minutes of Faculty Meeting/);
-  assert.match(on.minutesDoc ?? "", /26-Nov-2026/);
 });
 
 test("handleMinutesV1 normalizes a title-string agenda into rows", async () => {

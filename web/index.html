@@ -277,7 +277,7 @@
       transcript: vttText,
       agenda: agendaRows ? agendaRows : agenda.value,
       engine: engine.value,
-      includeMinutesDoc: true // the page is the only consumer of the minutes doc
+      includeMinutesDoc: true // in the response by default; explicit for clarity
     };
     if (model.value.trim()) payload.model = model.value.trim();
     if (endpoint.value.trim()) payload.endpoint = endpoint.value.trim();

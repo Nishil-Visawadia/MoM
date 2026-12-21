@@ -5,7 +5,9 @@
 //   handleMinutesV1 — the production v1 envelope the ERP calls:
 //     in  { meetingId, meetingDate, transcript, agenda, … }
 //     out  { status, requestId, meetingId, meetingDate, engine, model,
-//            generatedAt, processingTimeMs, summary, agenda, minutesDoc? }
+//            generatedAt, processingTimeMs, summary, agenda, minutesDoc }
+//   The response includes the rendered minutes document (minutesDoc, HTML) by
+//   default; includeMinutesDoc: false in the request omits it.
 //   handleExtract   — the legacy flat endpoint (pre-v1), kept for compatibility.
 //
 // Both are pure with respect to sockets: validation errors are ApiError (an
@@ -61,7 +63,7 @@ export interface MinutesV1Response {
   processingTimeMs: number;
   summary: MinutesSummary;
   agenda: AgendaRow[];
-  /** present only when the request set includeMinutesDoc: true (web page) */
+  /** the rendered minutes document (HTML); included unless the request set includeMinutesDoc: false */
   minutesDoc?: string;
 }
 
@@ -249,8 +251,10 @@ export async function handleMinutesV1(
     },
     agenda: rows.map((row, i) => fillAgendaRow(row, result.agenda[i])),
   };
-  // The minutes doc is a web-page convenience, not part of the ERP contract.
-  if (b.includeMinutesDoc === true) out.minutesDoc = renderMinutesDoc(result);
+  // The rendered minutes doc is part of the response by default — the ERP keeps it
+  // alongside the filled rows (HTML, house style; save as <name>.doc). An explicit
+  // includeMinutesDoc: false opts out.
+  if (b.includeMinutesDoc !== false) out.minutesDoc = renderMinutesDoc(result);
   if (result.engine === "local") (out as Record<symbol, number | undefined>)[LLM_MS] = engineMs;
   return out;
 }
