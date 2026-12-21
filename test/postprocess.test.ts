@@ -26,6 +26,21 @@ test("responsibilityGuard downgrades a name that never appears in the transcript
   assert.equal(r.responsibility, NOT_DEFINED);
 });
 
+test("normalizeAgenda maps model junk placeholders to 'Not defined' (all three fields)", () => {
+  for (const junk of ["undefined", "null", "None", "N/A", "n.a.", "TBD", "unknown", "No decision", "Not stated"]) {
+    const r = normalizeAgenda({ ...base, discussion: junk, decision: junk, responsibility: junk });
+    assert.equal(r.discussion, NOT_DEFINED, `discussion "${junk}"`);
+    assert.equal(r.decision, NOT_DEFINED, `decision "${junk}"`);
+    assert.equal(r.responsibility, NOT_DEFINED, `responsibility "${junk}"`);
+  }
+});
+
+test("normalizeAgenda keeps real values that merely contain placeholder words", () => {
+  const r = normalizeAgenda({ ...base, decision: "None of the above was adopted", responsibility: "Arjun Ghatule" });
+  assert.equal(r.decision, "None of the above was adopted");
+  assert.equal(r.responsibility, "Arjun Ghatule");
+});
+
 test("postprocessMeeting normalizes every agenda item", () => {
   const out = postprocessMeeting(
     { meetingDate: "d", sourceTranscript: "t", engine: "e", agenda: [{ ...base, discussion: "  " }] },

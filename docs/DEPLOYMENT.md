@@ -7,7 +7,7 @@ and the MoM server on the same machine**, serving the ERP over the LAN and reach
 
 ```
                         ┌────────────────────────── host PC (Ubuntu, 16 GB) ─────────────────────────┐
- ERP (LAN) ────────────▶│  MoM server :8000 ──── 127.0.0.1 ────▶ Ollama :11434  (qwen2.5:7b)         │
+ ERP (LAN) ────────────▶│  MoM server :8000 ──── 127.0.0.1 ────▶ Ollama :11434  (qwen3:8b)         │
                         │        │  logs/server.jsonl (audit)        ▲                               │
  dev/ERP (internet) ───▶│  cloudflared tunnel (outbound only) ────────┘                               │
                         └─────────────────────────────────────────────────────────────────────────────┘
@@ -17,17 +17,26 @@ and the MoM server on the same machine**, serving the ERP over the LAN and reach
 
 ## 1. RAM budget — which model fits
 
-| model (Q4) | weights | + 32k ctx | total ≈ | verdict on 16 GB (≈13.4 GB usable) |
+The server runs in **per-item mode** (`local.perItem: true`): one short call per agenda item
+over its transcript span (~1–3k tokens in, ~150 tokens out), so an **8k context window is
+all the KV cache ever needs** — that is why the table budgets 8k, not 32k. (The whole-meeting
+prompt is gone; the not-located fallback sends a stride-compacted transcript that fits 8k.)
+A 32k reserved context plus one 20k-token prompt is exactly what made 7b take ~13 minutes
+and qwen3:4b (thinking on) 30+ minutes on this box.
+
+| model (Q4) | weights | + 8k ctx | total ≈ | verdict on 16 GB (≈13.4 GB usable) |
 |---|---|---|---|---|
-| **qwen2.5:7b-instruct** | ~4.7 GB | ~1.5 GB | **~7 GB** | **Recommended** — comfortable, ~5 GB headroom for OS + Node + spikes |
-| qwen3:8b | ~5 GB | ~1.5 GB | ~7.5 GB | Equal-size alternative (better instruction following; run it with thinking disabled for speed) |
-| qwen2.5:14b-instruct | ~9 GB | ~2.5 GB | ~12 GB | Stretch only — fits but leaves ~1 GB; CPU-speed penalty, context risk |
+| **qwen3:8b** | ~5 GB | ~1.2 GB | **~6.2 GB** | **Recommended** — best instruction following at production size; the server sends `reasoning_effort: "none"`, so its thinking mode never runs |
+| qwen2.5:7b-instruct | ~4.7 GB | ~0.9 GB | ~5.6 GB | Solid alternative; slightly weaker on the decision/responsibility rules |
+| qwen2.5:14b-instruct | ~9 GB | ~0.9 GB | ~9.9 GB | Only if the eval says precision needs it — CPU-speed penalty |
 | qwen3.8:27b | ~29 GB | — | — | **Does not fit** — dev/eval box only |
 
-The task is "extract three short fields from a ~20k-token transcript as strict JSON without
-inventing names." 7B is the smallest that clears the bar with headroom; the eval harness
+The task is "extract three short fields from a transcript as strict JSON without inventing
+names." 7–8B clears the bar with headroom; the eval harness
 (`node eval/run.ts --engine local --model <m>`) A/Bs models against the gold minutes before
-the ERP goes live. **Ship qwen2.5:7b-instruct unless the eval says otherwise.**
+the ERP goes live. **Ship qwen3:8b unless the eval says otherwise.** Never run a qwen3
+model with thinking enabled — on a CPU host the hidden reasoning trace is where the minutes
+of wall-clock time go, and the response contract (one JSON object) is unaffected by it.
 
 ## 2. Prepare Ubuntu
 
@@ -62,15 +71,18 @@ sudo systemctl enable --now ollama
 # Ollama environment (so the model unloads when idle and only one model is resident):
 sudo tee /etc/systemd/system/ollama.service.d/mom.conf <<'EOF'
 [Service]
-Environment="OLLAMA_CONTEXT_LENGTH=32768"
+# 8192: per-item calls are 1-3k tokens in, and the not-located fallback
+# is compacted to fit this window. 32768 reserved KV on a CPU box cost
+# both RAM and prefill speed for nothing.
+Environment="OLLAMA_CONTEXT_LENGTH=8192"
 Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_KEEP_ALIVE=5m"
 Environment="OLLAMA_API_KEY=CHANGE_ME_hex_key"
 EOF
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 
-# the model (~4.7 GB download)
-ollama pull qwen2.5:7b-instruct
+# the model (~5 GB download)
+ollama pull qwen3:8b
 ```
 
 `OLLAMA_API_KEY` makes Ollama require `Authorization: Bearer <key>` on every call — set the
@@ -97,10 +109,12 @@ Edit `config.json` for the host (LLM is local now — `127.0.0.1`):
   "outputDir": "out",
   "local": {
     "endpoint": "http://127.0.0.1:11434/v1",
-    "model": "qwen2.5:7b-instruct",
+    "model": "qwen3:8b",
     "temperature": 0,
+    "perItem": true,
     "maxTokens": 8192,
-    "timeoutMs": 1800000,
+    "maxTokensItem": 512,
+    "timeoutMs": 300000,
     "apiKey": "CHANGE_ME_hex_key"
   },
   "server": {
@@ -247,7 +261,7 @@ same network.
 | Is the server up / what is it doing | `systemctl status mom-server` · `journalctl -u mom-server -f` |
 | What did the ERP ask for | `tail -f /opt/mom/logs/server.jsonl` (one JSON line per request: ip, requestId, meetingId, engine, items, llmMs, status, error) |
 | Is the model reachable | `curl -s localhost:8000/readyz` |
-| RAM | `free -m` (steady state ≈ 8 GB used with the 7B resident) |
+| RAM | `free -m` (steady state ≈ 7 GB used with the 8B resident) |
 | What is loaded in the model | `ollama ps` (one line while a meeting is being processed) |
 | Tunnel health | `systemctl status cloudflared` · Cloudflare dashboard → Networks → Tunnels |
 
@@ -267,8 +281,10 @@ same network.
 
 **Under RAM pressure, drop in this order:**
 1. `OLLAMA_KEEP_ALIVE` shorter (model unloads sooner) — the biggest, safest win
-2. `OLLAMA_CONTEXT_LENGTH` 32768 → 16384 (cuts KV cache roughly in half)
-3. the model: 7B → `qwen3:4b` (last resort; JSON reliability degrades below 7B)
+2. `OLLAMA_CONTEXT_LENGTH` 8192 → 4096 (per-item spans fit 4k; the compacted fallback
+   already targets the window size)
+3. the model: qwen3:8b → qwen2.5:7b (last resort; below 7B the JSON rules degrade even
+   with per-item prompts)
 Never drop below the model that the eval suite cleared — the ERP's output quality depends on it.
 
 ## 10. Upgrading the code

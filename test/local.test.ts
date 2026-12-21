@@ -154,3 +154,91 @@ test("local engine returns Not defined (with error) on an HTTP error", async () 
   assert.equal(res[0].responsibility, NOT_DEFINED);
   assert.ok(res[0].error);
 });
+
+function itemObj(o: Record<string, string>) {
+  return { choices: [{ message: { content: JSON.stringify(o) } }] };
+}
+
+function capturingCalls(responder: (body: Record<string, unknown>, i: number) => unknown) {
+  const calls: { body: Record<string, unknown> }[] = [];
+  const fetchImpl = async (_url: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+    calls.push({ body });
+    const i = calls.length - 1;
+    const r = responder(body, i);
+    return fakeFetch(r)("", init);
+  };
+  return { calls, fetchImpl };
+}
+
+test("per-item mode makes one call per agenda item, each with only that item's span", async () => {
+  const T2: Transcript = {
+    cues: [
+      { index: 1, start: 0, end: 10, text: "Good morning, the meeting will now begin." },
+      { index: 2, start: 10, end: 20, text: "The GDPI process. Process owners need to be identified." },
+      { index: 3, start: 20, end: 30, text: "Responsibility is given to Dr. Arjun Ghatule." },
+      { index: 4, start: 30, end: 40, text: "Let us move to the next point." },
+      { index: 5, start: 40, end: 50, text: "Tea and refreshments will be provided later." },
+      { index: 6, start: 50, end: 60, text: "The PGDM advisory board meeting date was fixed. Vandana will send invites." },
+      { index: 7, start: 60, end: 70, text: "Any other point?" },
+    ],
+    durationSec: 70,
+  };
+  const { calls, fetchImpl } = capturingCalls((_b, i) =>
+    i === 0
+      ? itemObj({ discussion: "GDPI discussed.", decision: "Owners to be identified.", responsibility: "Dr. Arjun Ghatule" })
+      : itemObj({ discussion: "Board meeting scheduled.", decision: "Meeting date fixed.", responsibility: "Vandana" }),
+  );
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const res = await engine.extract(T2, ["GDPI (APG)", "PGDM Advisory Board Meeting"]);
+
+  assert.equal(calls.length, 2);
+  const user0 = (calls[0].body.messages as { content: string }[])[1].content;
+  const user1 = (calls[1].body.messages as { content: string }[])[1].content;
+  assert.ok(user0.includes("GDPI (APG)"));
+  assert.ok(user0.includes("Process owners need to be identified."));
+  assert.ok(!user0.includes("advisory board meeting date"), "item 0 must not see item 1's span");
+  assert.ok(user1.includes("PGDM Advisory Board Meeting"));
+  assert.ok(user1.includes("Vandana will send invites."));
+  assert.ok(!user1.includes("GDPI process"), "item 1 must not see item 0's span");
+
+  assert.equal(res.length, 2);
+  assert.equal(res[0].responsibility, "Dr. Arjun Ghatule");
+  assert.equal(res[1].decision, "Meeting date fixed.");
+  assert.equal(res[0].spanStartSec, 0);
+  assert.equal(res[1].located, true);
+  // per-item completion budget and thinking off are both sent
+  assert.equal(calls[0].body.max_tokens, 512);
+  assert.equal(calls[0].body.reasoning_effort, "none");
+});
+
+test("per-item mode falls back to a compacted transcript for a not-located item", async () => {
+  const { calls, fetchImpl } = capturingCalls(() => itemObj({ discussion: "Not defined", decision: "Not defined", responsibility: "Not defined" }));
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  // "Zebra committee" shares no keyword with the transcript → not located → full-text fallback
+  const res = await engine.extract(T, ["Zebra committee"]);
+  assert.equal(calls.length, 1);
+  const user = (calls[0].body.messages as { content: string }[])[1].content;
+  assert.ok(user.includes("GDPI process"), "fallback prompt carries the transcript text");
+  assert.ok(user.includes("Arjun Ghatule"), "fallback prompt carries the transcript text");
+  assert.equal(res[0].located, true);
+  assert.equal(res[0].spanStartSec, undefined);
+});
+
+test("per-item mode: a single call failing degrades only that row", async () => {
+  const { calls, fetchImpl } = capturingCalls((_b, i) => (i === 0 ? {} : itemObj({ discussion: "ok", decision: "Not defined", responsibility: "Not defined" })));
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const res = await engine.extract(T, ["A", "B"]);
+  assert.ok(res[0].error, "failing item carries an error");
+  assert.equal(res[1].discussion, "ok", "next item still processed");
+  assert.equal(calls.length, 2);
+});
+
+test("per-item mode accepts a single-element array response", async () => {
+  const { fetchImpl } = capturingCalls(() => ({
+    choices: [{ message: { content: JSON.stringify([{ discussion: "d", decision: "Not defined", responsibility: "Not defined" }]) } }],
+  }));
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const res = await engine.extract(T, ["A"]);
+  assert.equal(res[0].discussion, "d");
+});

@@ -4,9 +4,19 @@ import type { AgendaResult, MeetingResult } from "./types.ts";
 
 export const NOT_DEFINED = "Not defined";
 
+/** Whole-value placeholders small models emit when they "don't know" — all map to the
+ *  canonical "Not defined" so the ERP never sees "undefined"/"null"/"N/A" (which used to
+ *  leak through the decision field, since only empty strings were caught). */
+const JUNK_RE =
+  /^(?:undefined|null|none|nil|unknown|tbd|n[/\\.]?a\.?|no decision|no action|not applicable|not available|not stated)$/i;
+
+function isPlaceholder(s: string): boolean {
+  return !s || /^not defined$/i.test(s) || JUNK_RE.test(s);
+}
+
 function norm(v: string | undefined): string {
   const s = (v ?? "").replace(/\s+/g, " ").trim();
-  return s || NOT_DEFINED;
+  return isPlaceholder(s) ? NOT_DEFINED : s;
 }
 
 function normResponsibility(v: string | undefined): string {
@@ -15,8 +25,7 @@ function normResponsibility(v: string | undefined): string {
     .replace(/^responsibility\s*(?:is|has been)?\s*(?:given\s*)?(?:assigned\s*)?(?:to)?\s*:?\s*/i, "")
     .replace(/^(?:assigned to|action|owner|to)\s*:?\s*/i, "")
     .trim();
-  if (!s || /^not defined$/i.test(s)) return NOT_DEFINED;
-  return s;
+  return isPlaceholder(s) ? NOT_DEFINED : s;
 }
 
 export function normalizeAgenda(r: AgendaResult): AgendaResult {

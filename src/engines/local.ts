@@ -1,9 +1,16 @@
-// Local LLM extraction engine (tier 2). One call per meeting: send the full transcript and
-// the ordered agenda list, get back a JSON array with one {pointer, discussion, decision,
-// responsibility} per agenda item. Works with any OpenAI-compatible /chat/completions
-// endpoint (Ollama, llama.cpp server, LM Studio, vLLM).
+// Local LLM extraction engine (tier 2). Two call shapes over any
+// OpenAI-compatible /chat/completions endpoint (Ollama, llama.cpp, LM Studio, vLLM):
+//   whole-meeting (default): one call with the full transcript + ordered agenda list,
+//     response a JSON array with one {pointer, discussion, decision, responsibility} per item.
+//   per-item (perItem: true): one call per agenda item over its transcript span
+//     (sliceTranscript), response a single JSON object. Short prompts keep small models
+//     (4-8B on CPU) fast and reliable — the production-recommended mode. An item the slicer
+//     cannot locate falls back to a compacted (stride-downsampled) full transcript.
+// reasoning_effort: "none" is always sent: on Ollama it maps to think:false, so a thinking
+// model (qwen3) cannot spend minutes on a hidden reasoning trace; non-thinking models ignore it.
 import type { AgendaResult, ExtractionEngine, Transcript } from "../types.ts";
 import { toTranscriptText } from "../vtt.ts";
+import { sliceTranscript, type SliceOpts } from "../slice.ts";
 import { NOT_DEFINED } from "../postprocess.ts";
 
 export interface LocalOpts {
@@ -14,8 +21,16 @@ export interface LocalOpts {
   /** optional bearer token — sent as Authorization to the model server (e.g. OLLAMA_API_KEY) */
   apiKey?: string;
   temperature?: number;
+  /** completion budget, whole-meeting mode (default 8192) */
   maxTokens?: number;
+  /** completion budget, per-item mode (default 512 — one object of three short fields) */
+  maxTokensItem?: number;
+  /** per-request timeout; in per-item mode, per call (default 300000) */
   timeoutMs?: number;
+  /** one call per agenda item over its transcript span (recommended for CPU hosts) */
+  perItem?: boolean;
+  /** span-locating tuning for per-item mode (reuses the extractive slicer) */
+  slice?: SliceOpts;
   /** dependency injection for tests */
   fetchImpl?: (input: string, init?: unknown) => Promise<unknown>;
 }
@@ -31,12 +46,50 @@ const SYSTEM = [
   '- "decision": any decision, recommendation, or outcome that was stated; otherwise the string "Not defined".',
   '- "responsibility": the single person explicitly named as the owner (e.g. "Responsibility is given to X", "assigned to X", "X will handle this"). If several people are mentioned doing different sub-tasks, return only the one named as the overall owner. If no single owner is named, "Not defined". Never return a list of several people or a task description here.',
   '- If an agenda item is not discussed in the transcript, set discussion, decision, and responsibility all to "Not defined".',
+  '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
   '- The "pointer" value must exactly match the agenda pointer given.',
+].join("\n");
+
+/** Per-item prompt: short enough that a 4-8B model keeps every rule in attention, with two
+ *  few-shot examples (one with a decision+owner, one "Not defined") to fix the field habits. */
+const SYSTEM_ITEM = [
+  "You fill three fields of faculty meeting minutes from a transcript passage.",
+  "",
+  'Output exactly one JSON object and nothing else — no markdown, no code fences, no text before or after: {"discussion": "...", "decision": "...", "responsibility": "..."}',
+  "",
+  "Rules:",
+  "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
+  '- "discussion": 1-2 sentences, formal third-person passive ("...was discussed", "It was recommended..."), summarizing what was discussed for this agenda item.',
+  '- "decision": the decision, recommendation, or stated outcome, in one sentence.',
+  "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
+  '- If the item was not discussed in the passage, set all three fields to "Not defined".',
+  '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
+  "",
+  "Examples —",
+  "Agenda: PGDM Advisory Board Meeting",
+  "Passage: Vandana Panwar will send the invitation letters to the board members by Friday. The meeting will be held on 15th March.",
+  'Output: {"discussion": "The scheduling of the PGDM Advisory Board meeting was discussed.", "decision": "The meeting will be held on 15th March and invitations will be issued.", "responsibility": "Vandana Panwar"}',
+  "Agenda: Rural - Academic and Advisory Board Meeting",
+  "Passage: The committee discussed the syllabus revisions for the rural programme. The points will be reviewed in the next meeting.",
+  'Output: {"discussion": "Syllabus revisions for the rural programme were discussed and will be reviewed at the next meeting.", "decision": "Not defined", "responsibility": "Not defined"}',
 ].join("\n");
 
 function userPrompt(pointers: string[], transcriptText: string): string {
   const list = pointers.map((p, i) => `${i + 1}. ${p}`).join("\n");
   return `AGENDA POINTERS (in order):\n${list}\n\nTRANSCRIPT:\n${transcriptText}`;
+}
+
+function userPromptItem(pointer: string, passage: string): string {
+  return `AGENDA ITEM: ${pointer}\n\nTRANSCRIPT PASSAGE:\n${passage}`;
+}
+
+/** Compact a full transcript into roughly `budgetChars`: keep every n-th cue in order.
+ *  Used for the not-located fallback in per-item mode, so the prompt fits an 8k context. */
+function compactTranscript(cues: { text: string }[], budgetChars: number): string {
+  const full = cues.map((c) => c.text);
+  const total = full.reduce((a, t) => a + t.length, 0) + full.length; // +1 per \n
+  const stride = Math.max(1, Math.ceil(total / budgetChars));
+  return full.filter((_, i) => i % stride === 0).join("\n");
 }
 
 function normPtr(p: string): string {
@@ -88,6 +141,24 @@ function parseArray(content: string, pointers: string[]): AgendaResult[] {
       located: true,
     };
   });
+}
+
+/** One JSON object (per-item mode). Tolerates a single-element array and code fences. */
+function parseObject(content: string): Record<string, unknown> | null {
+  let s = content.trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    const v: unknown = JSON.parse(s.slice(start, end + 1));
+    if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+    if (Array.isArray(v) && v[0] && typeof v[0] === "object") return v[0] as Record<string, unknown>;
+  } catch {
+    /* not JSON — null */
+  }
+  return null;
 }
 
 export class LocalEngine implements ExtractionEngine {
@@ -143,6 +214,57 @@ export class LocalEngine implements ExtractionEngine {
 
   async extract(transcript: Transcript, agenda: string[], signal?: AbortSignal): Promise<AgendaResult[]> {
     const text = toTranscriptText(transcript.cues);
+    if (this.opts.perItem) return this.extractPerItem(transcript, agenda, signal);
+    try {
+      const content = await this.chat(SYSTEM, userPrompt(agenda, text), this.opts.maxTokens ?? 8192, signal);
+      return parseArray(content, agenda);
+    } catch (err) {
+      return agenda.map((p) => nd(p, `request failed: ${msg(err)}`));
+    }
+  }
+
+  /** Per-item mode: sequential calls (a CPU Ollama runs one at a time anyway), one per
+   *  agenda item over its located span; a not-located item gets a compacted full transcript. */
+  private async extractPerItem(
+    transcript: Transcript,
+    agenda: string[],
+    signal?: AbortSignal,
+  ): Promise<AgendaResult[]> {
+    const spans = sliceTranscript(transcript.cues, agenda, this.opts.slice);
+    const fallback = compactTranscript(transcript.cues, 24000);
+    const maxTokens = this.opts.maxTokensItem ?? 512;
+    const out: AgendaResult[] = [];
+    for (let i = 0; i < agenda.length; i++) {
+      const span = spans[i];
+      const passage = span.found ? toTranscriptText(transcript.cues.slice(span.start, span.end)) : fallback;
+      const spanStartSec = span.found ? transcript.cues[span.start]?.start : undefined;
+      const spanEndSec = span.found ? transcript.cues[Math.max(span.start, span.end - 1)]?.end : undefined;
+      try {
+        const content = await this.chat(SYSTEM_ITEM, userPromptItem(agenda[i], passage), maxTokens, signal);
+        const obj = parseObject(content);
+        if (!obj) {
+          out.push(nd(agenda[i], "model response was not a JSON object"));
+          continue;
+        }
+        out.push({
+          pointer: agenda[i],
+          discussion: strField(obj.discussion),
+          decision: strField(obj.decision),
+          responsibility: strField(obj.responsibility),
+          located: true,
+          spanStartSec,
+          spanEndSec,
+        });
+      } catch (err) {
+        out.push(nd(agenda[i], `request failed: ${msg(err)}`));
+      }
+    }
+    return out;
+  }
+
+  /** One chat/completions call: stream the content back. Throws on HTTP/parse-level
+   *  failure; the caller decides how that degrades (per-item: that one row only). */
+  private async chat(system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<string> {
     const url = this.opts.endpoint.replace(/\/+$/, "") + "/chat/completions";
     const doFetch = this.opts.fetchImpl ?? ((u: string, i?: unknown) => fetch(u, i as RequestInit));
     // One controller for both limits: the per-request timeout AND the caller's abort
@@ -162,11 +284,14 @@ export class LocalEngine implements ExtractionEngine {
         body: JSON.stringify({
           model: this.opts.model,
           temperature: this.opts.temperature ?? 0,
-          max_tokens: this.opts.maxTokens ?? 8192,
+          max_tokens: maxTokens,
           stream: true,
+          // Ollama maps "none" to think:false — a thinking model (qwen3) must not spend
+          // minutes on a hidden reasoning trace; non-thinking models ignore the field.
+          reasoning_effort: "none",
           messages: [
-            { role: "system", content: SYSTEM },
-            { role: "user", content: userPrompt(agenda, text) },
+            { role: "system", content: system },
+            { role: "user", content: user },
           ],
         }),
         signal: controller.signal,
@@ -180,19 +305,18 @@ export class LocalEngine implements ExtractionEngine {
 
       if (!res.ok) {
         const body = await res.text().catch(() => "");
-        return agenda.map((p) => nd(p, `HTTP ${res.status}: ${body.slice(0, 160)}`));
+        throw new Error(`HTTP ${res.status}: ${body.slice(0, 160)}`);
       }
       const content = await this.readContent(res);
-      if (!content.trim()) {
-        return agenda.map((p) => nd(p, "empty or non-string model content"));
-      }
-      return parseArray(content, agenda);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return agenda.map((p) => nd(p, `request failed: ${msg}`));
+      if (!content.trim()) throw new Error("empty or non-string model content");
+      return content;
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
     }
   }
+}
+
+function msg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }

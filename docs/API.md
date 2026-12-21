@@ -178,9 +178,11 @@ for (const row of body.agenda) {
 
 ## 6. Timing & retries
 
-- **Expect up to ~15 minutes** for a 22-item meeting (longer meetings are proportionally
-  longer). Set the client's request timeout to **at least 10 minutes**. Browsers wait by
-  default; most HTTP clients do not — this is the number one integration mistake.
+- **Expect ~3–6 minutes** for a typical (10–20 item) meeting on the production host —
+  processing is one short model call per agenda item. Keep the client's request timeout at
+  **at least 10 minutes** anyway: long meetings and a cold model load are proportionally
+  longer. Browsers wait by default; most HTTP clients do not — this is the number one
+  integration mistake.
 - The server streams internally but writes the response only when extraction finishes —
   a long silence before the response is **normal**, not a hang.
 - Generation runs at **temperature 0**: the same payload produces the same result, so the

@@ -160,19 +160,24 @@ meeting.
 
 ### Choosing a model
 
-The task — three short fields from a ~20k-token transcript as strict JSON, without
-inventing names — does **not** need a frontier model. Smallest first:
+The task — three short fields from a transcript as strict JSON, without inventing names —
+does **not** need a frontier model. The local engine runs in **per-item mode**
+(`local.perItem: true`): one short call per agenda item over its located transcript span
+(~1–3k tokens in, ~150 out), so even a 4–8B model on a CPU box stays fast, and the 8k
+context window is the whole KV budget. The server always sends `reasoning_effort: "none"`,
+so a qwen3 model's thinking mode never runs (on a CPU host that hidden trace is where tens
+of minutes go).
 
 | model | size (Q4) | notes |
 | --- | --- | --- |
-| **qwen2.5:7b-instruct** | ~4.7 GB | **Recommended starting point.** Fast, strong JSON extraction. |
-| **qwen3:8b** / `qwen3:4b` | ~5 / 2.5 GB | Newer line, better instruction following; disable thinking for speed. |
-| llama3.1:8b-instruct | ~4.9 GB | Solid alternate at the same class. |
-| **qwen2.5:14b-instruct** | ~9 GB | **Fallback** if 7B drops precision. ~2× slower. |
+| **qwen3:8b** | ~5 GB | **Recommended for the production host.** Best instruction following at production size; thinking auto-disabled by the server. |
+| **qwen2.5:7b-instruct** | ~4.7 GB | Solid alternative; slightly weaker on the decision/responsibility rules. |
+| **qwen3:4b** / llama3.1:8b-instruct | ~2.5 / ~4.9 GB | 4b only as a last resort on a weak box; llama 8b is a same-class alternate. |
+| **qwen2.5:14b-instruct** | ~9 GB | **Fallback** if the eval says precision needs it. ~2× slower on CPU. |
 | mistral-small:24b | ~14 GB | Heavier; only if the box is beefy. |
 
-Below ~7B, JSON reliability and the "don't invent names" constraint degrade. Pick by running
-the eval, not by size alone.
+Below ~7B, JSON reliability and the "don't invent names" constraint degrade even with
+per-item prompts. Pick by running the eval, not by size alone.
 
 **Quality notes (measured, all three gold meetings):** discussion and decision extraction is
 a real win of the local-LLM tier — the model reads context and separates decision from
@@ -189,12 +194,14 @@ carry the owner in a trailing `(Name)`; lifting it there is the grounded follow-
 | `engine` | `local` | `extractive` or `local` |
 | `inputDir` / `outputDir` | `.` / `out` | CLI meeting folders / JSON output |
 | `extractive.discussionMaxCues` | `4` | max cues in an extractive discussion |
-| `slice.threshold` / `.window` | `0.4` / `3` | extractive span-locating tuning |
+| `slice.threshold` / `.window` | `0.4` / `3` | span-locating tuning (extractive; also the local per-item spans) |
 | `local.endpoint` | — | base URL of the `/chat/completions` server |
 | `local.model` | — | model name the server expects |
 | `local.temperature` | `0` | sampling temperature |
-| `local.maxTokens` | `8192` | completion budget (raise for reasoning models) |
-| `local.timeoutMs` | `300000` | per-request timeout |
+| `local.perItem` | `false` | one LLM call per agenda item over its transcript span — **recommended** for 4–8B models on CPU hosts; not-located items fall back to a compacted full transcript |
+| `local.maxTokens` | `8192` | completion budget, whole-meeting mode (raise for reasoning models) |
+| `local.maxTokensItem` | `512` | completion budget per call in per-item mode |
+| `local.timeoutMs` | `300000` | per-request timeout (per call in per-item mode) |
 | `local.apiKey` | — | bearer key for the model server (Ollama's `OLLAMA_API_KEY`) |
 | `server.apiKeys` | `[]` | accepted `X-API-Key` values (a list, for rotation) |
 | `server.requireApiKey` | `false` | `true`: `/api/*` 401s without a key (tunnel mode) |

@@ -15,7 +15,16 @@ export interface Config {
   outputDir?: string;
   slice?: { threshold?: number; minFound?: number; window?: number };
   extractive?: { discussionMaxCues?: number; minFound?: number; window?: number };
-  local?: { endpoint?: string; model?: string; temperature?: number; maxTokens?: number; timeoutMs?: number; apiKey?: string };
+  local?: {
+    endpoint?: string;
+    model?: string;
+    temperature?: number;
+    maxTokens?: number; // whole-meeting mode
+    maxTokensItem?: number; // per-item mode
+    timeoutMs?: number; // per-request (per-call in per-item mode)
+    perItem?: boolean; // one LLM call per agenda item over its transcript span
+    apiKey?: string;
+  };
   server?: {
     apiKeys?: string[]; // accepted X-API-Key values (multiple = zero-downtime rotation)
     requireApiKey?: boolean; // true: /api/* 401s without a key (tunnel exposure); false: key optional (LAN)
@@ -41,7 +50,11 @@ export function makeEngine(config: Config): ExtractionEngine {
       apiKey: config.local.apiKey,
       temperature: config.local.temperature,
       maxTokens: config.local.maxTokens,
+      maxTokensItem: config.local.maxTokensItem,
       timeoutMs: config.local.timeoutMs,
+      perItem: config.local.perItem,
+      // per-item span locating reuses the extractive slicer and its config knobs
+      slice: { minFound: config.slice?.threshold, window: config.slice?.window },
     });
   }
   throw new Error(`Unknown engine "${name}". Supported: "extractive", "local".`);
