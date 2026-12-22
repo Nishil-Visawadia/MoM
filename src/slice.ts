@@ -59,9 +59,9 @@ function coverage(lowerText: string, kws: string[]): number {
 /** Common speech/transcription variants for agenda terms; intentionally conservative. */
 const TERM_ALIASES: Record<string, string[]> = {
   convocation: ["graduation", "students registered", "parents registered", "convocation date", "registration"],
-  certificate: ["certification", "certificate ceremony"],
+  certificate: ["certification"],
   shirdi: ["shiridi", "sherdi", "shirley", "shidi", "sherdiand"],
-  alumni: ["alumnus", "alumna", "former students", "graduates"],
+  alumni: ["alumnus", "alumna", "graduates"],
   ebiz: ["ebusiness", "e business", "e biz"],
   pgpm: ["pgdm"],
   ai: ["artificial intelligence"],
@@ -82,7 +82,7 @@ const TERM_ALIASES: Record<string, string[]> = {
   language: ["lsrw", "language proficiency", "communication skills"],
   lab: ["language laboratory"],
   cost: ["costing", "expenditure", "expense"],
-  study: ["cost study"],
+  study: [],
   unwanted: ["incident", "misconduct", "disciplinary", "complaint", "complained", "altercation", "misbehaving", "red flags", "student concerns"],
   events: ["incident", "misconduct", "complaint", "complained", "altercation", "misbehaving", "red flags"],
   class: ["classroom", "classroom incident", "classroom behaviour", "classroom behavior", "student behaviour", "student behavior"],
@@ -90,12 +90,12 @@ const TERM_ALIASES: Record<string, string[]> = {
   gen: ["students", "young generation", "classroom"],
   faculties: ["faculty members", "teaching staff"],
   birthday: ["birth anniversary", "birthday celebration"],
-  welcome: ["joining", "joined", "onboarding", "new colleague", "new faculty", "new member", "member of our family"],
-  joinee: ["joiner", "joining", "joined", "new colleague", "new faculty", "new member", "member of our family"],
+  welcome: ["joining", "joined", "onboarding", "new colleague", "new member", "member of our family", "family"],
+  joinee: ["joiner", "joining", "joined", "new colleague", "new member", "member of our family", "family"],
   accolades: ["award", "awards", "recognition", "achievement", "publication", "patent"],
   thought: ["thought leadership", "expert video", "leadership video"],
   leadership: ["thought leadership", "expert video"],
-  videos: ["video", "recording", "recorded message"],
+  videos: ["video"],
   scholarship: ["scholarships", "funding", "grant"],
   bamberg: ["banglog", "bangburg", "bamburg", "university of banglog", "university of bangburg"],
   jesal: ["jisel", "jaisal"],
@@ -149,11 +149,12 @@ function retrievalProfile(title: string): RetrievalProfile {
   const owners = [...new Set(parts.slice(1).flatMap((part) => tokenize(part))
     .filter((word) => word.length >= 3 && !STOPWORDS.has(word) && !ownerStop.has(word) && !/^\d+$/.test(word)))];
 
+  const weakAliases = new Set(["new", "faculty", "students", "student", "staff", "business", "school", "message", "recording", "team", "work"]);
   const aliases = new Set<string>();
   for (const term of primary) {
     for (const alias of TERM_ALIASES[term] ?? []) {
       for (const token of tokenize(alias)) {
-        if (token.length >= 3 && !STOPWORDS.has(token)) aliases.add(token);
+        if (token.length >= 3 && !STOPWORDS.has(token) && !weakAliases.has(token) && !primary.includes(token)) aliases.add(token);
       }
     }
   }
