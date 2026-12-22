@@ -208,7 +208,8 @@ export function retrieveTranscriptPassages(
     // Require at least one substantive term. Generic/short words alone must not cause
     // a random passage to be attached to an agenda item.
     const substantiveHit = scored.matchedTerms.some(isSubstantiveTerm);
-    if (substantiveHit && scored.score >= 0.08) {
+    const minimumScore = Math.min(0.08, 0.75 / Math.max(1, terms.length));
+    if (substantiveHit && scored.score >= minimumScore) {
       candidates.push({ start, end, score: scored.score, matchedTerms: scored.matchedTerms });
     }
   }
@@ -226,9 +227,8 @@ export function retrieveTranscriptPassages(
     if (selected.length >= maxPassages) break;
   }
 
-  // Add a little surrounding context after ranking, then merge excerpts that are
-  // part of the same continuous discussion. This gives the model complete sentences
-  // without turning one topic into a transcript-wide fallback.
+  // Trim and merge overlapping evidence excerpts. Do not pad them with neighbouring
+  // cues: those often belong to the agenda item immediately before or after this one.
   const expanded = selected
     .map((item) => {
       // Trim sliding windows to the cues that actually contain agenda evidence.
