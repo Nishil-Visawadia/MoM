@@ -58,7 +58,7 @@ function coverage(lowerText: string, kws: string[]): number {
 
 /** Common speech/transcription variants for agenda terms; intentionally conservative. */
 const TERM_ALIASES: Record<string, string[]> = {
-  convocation: ["graduation", "degree ceremony", "graduating ceremony", "students registered", "parents registered", "convocation date"],
+  convocation: ["graduation", "students registered", "parents registered", "convocation date", "registration"],
   certificate: ["certification", "certificate ceremony"],
   shirdi: ["shiridi", "sherdi", "shirley", "shidi", "sherdiand"],
   alumni: ["alumnus", "alumna", "former students", "graduates"],
@@ -243,8 +243,8 @@ export function retrieveTranscriptPassages(
     return merged.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4)));
   }
 
-  const terms = retrievalTerms(title);
-  if (!terms.length) return [];
+  const profile = retrievalProfile(title);
+  if (!profile.primary.length) return [];
   const windowSize = Math.min(cues.length, Math.max(3, opts.window ?? 3));
   const maxPassages = Math.max(1, Math.min(6, opts.maxPassages ?? 4));
   const candidates: RetrievedPassage[] = [];
@@ -252,13 +252,14 @@ export function retrieveTranscriptPassages(
   for (let start = 0; start < cues.length; start++) {
     const end = Math.min(cues.length, start + windowSize);
     const text = cues.slice(start, end).map((cue) => cue.text).join(" ");
-    const scored = scoreWindow(text, terms);
-    // Require at least one substantive term. Generic/short words alone must not cause
-    // a random passage to be attached to an agenda item.
-    const substantiveHit = scored.matchedTerms.some(isSubstantiveTerm);
-    const minimumScore = Math.min(0.08, 0.75 / Math.max(1, terms.length));
-    if (substantiveHit && scored.score >= minimumScore) {
-      candidates.push({ start, end, score: scored.score, matchedTerms: scored.matchedTerms });
+    const scored = scoreWindow(text, profile);
+    if (hasEnoughEvidence(profile, scored)) {
+      candidates.push({
+        start,
+        end,
+        score: scored.score,
+        matchedTerms: [...scored.primaryMatched, ...scored.aliasMatched, ...scored.ownerMatched],
+      });
     }
   }
 
@@ -275,29 +276,30 @@ export function retrieveTranscriptPassages(
     if (selected.length >= maxPassages) break;
   }
 
-  // Trim and merge overlapping evidence excerpts. Do not pad them with neighbouring
-  // cues: those often belong to the agenda item immediately before or after this one.
+  // Keep a small amount of neighbouring context around evidence-bearing cues. This is
+  // important for dates, numbers and follow-up details that are spoken in the next cue.
   const expanded = selected
     .map((item) => {
-      // Trim sliding windows to the cues that actually contain agenda evidence.
-      // This avoids attaching the next/previous agenda item just because it happened
-      // to fall inside a fixed-size context window.
       const hitCues: number[] = [];
       for (let i = item.start; i < item.end; i++) {
-        const cueScore = scoreWindow(cues[i].text, terms);
-        if (cueScore.matchedTerms.some(isSubstantiveTerm)) hitCues.push(i);
+        const cueScore = scoreWindow(cues[i].text, profile);
+        if (cueScore.primaryMatched.length + cueScore.aliasMatched.length + cueScore.ownerMatched.length > 0) {
+          hitCues.push(i);
+        }
       }
+      const first = hitCues.length ? hitCues[0] : item.start;
+      const last = hitCues.length ? hitCues[hitCues.length - 1] : item.end - 1;
       return {
         ...item,
-        start: hitCues.length ? hitCues[0] : item.start,
-        end: hitCues.length ? hitCues[hitCues.length - 1] + 1 : item.end,
+        start: Math.max(0, first - 1),
+        end: Math.min(cues.length, last + 3),
       };
     })
     .sort((a, b) => a.start - b.start);
   const merged: RetrievedPassage[] = [];
   for (const item of expanded) {
     const previous = merged[merged.length - 1];
-    if (previous && item.start < previous.end) {
+    if (previous && item.start <= previous.end) {
       previous.end = Math.max(previous.end, item.end);
       previous.score = Math.max(previous.score, item.score);
       previous.matchedTerms = [...new Set([...previous.matchedTerms, ...item.matchedTerms])];
