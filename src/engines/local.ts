@@ -45,7 +45,7 @@ const SYSTEM = [
   "Rules:",
   "- Use only the transcript; do not invent names, decisions, or details that are not stated.",
   '- "discussion": a 1-3 sentence summary of what was discussed for that agenda item.',
-  '- "decision": any decision, recommendation, or outcome that was stated; otherwise the string "Not defined".',
+  '- "decision": only an outcome explicitly approved, agreed, confirmed, finalized, or resolved; a proposal or recommendation alone is not a decision.',
   '- "responsibility": the single person explicitly named as the owner (e.g. "Responsibility is given to X", "assigned to X", "X will handle this"). If several people are mentioned doing different sub-tasks, return only the one named as the overall owner. If no single owner is named, "Not defined". Never return a list of several people or a task description here.',
   '- If an agenda item is not discussed in the transcript, set discussion, decision, and responsibility all to "Not defined".',
   '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
@@ -249,8 +249,8 @@ export class LocalEngine implements ExtractionEngine {
     }
   }
 
-  /** Per-item mode: sequential calls (a CPU Ollama runs one at a time anyway), one per
-   *  agenda item over its located span; a not-located item gets a compacted full transcript. */
+  /** Per-item mode: sequential calls over bounded agenda-specific spans. Unmatched items
+   *  are skipped rather than sent the full transcript, to avoid cross-topic contamination. */
   private async extractPerItem(
     transcript: Transcript,
     agenda: string[],
