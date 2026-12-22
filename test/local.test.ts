@@ -203,7 +203,7 @@ test("per-item mode makes one call per agenda item, each with only that item's s
   assert.ok(!user1.includes("GDPI process"), "item 1 must not see item 0's span");
 
   assert.equal(res.length, 2);
-  assert.equal(res[0].responsibility, "Dr. Arjun Ghatule", "an explicit owner in the retrieved GDPI evidence should be retained");
+  assert.equal(res[0].responsibility, NOT_DEFINED, "do not borrow a responsibility from outside the matched GDPI evidence cue");
   assert.equal(res[1].decision, "Meeting date fixed.");
   assert.equal(res[0].spanStartSec, 0);
   assert.equal(res[1].located, true);
