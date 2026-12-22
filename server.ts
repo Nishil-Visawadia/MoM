@@ -383,7 +383,8 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       const onResponseClose = () => {
         if (!res.writableEnded) ac.abort();
       };
-      res.on("close", onResponseClose);
+      const canObserveResponseClose = typeof (res as unknown as { on?: unknown }).on === "function";
+      if (canObserveResponseClose) res.on("close", onResponseClose);
       try {
         const payload = await handleMinutesV1(body, config, ac.signal, requestId);
         engine = payload.engine;
@@ -391,7 +392,7 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
         llmMs = (payload as unknown as Record<symbol, number | undefined>)[LLM_MS];
         if (!res.destroyed && !res.writableEnded) sendJson(res, 200, payload);
       } finally {
-        res.off("close", onResponseClose);
+        if (canObserveResponseClose) res.off("close", onResponseClose);
       }
       return;
     }
