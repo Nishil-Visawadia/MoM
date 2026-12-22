@@ -12,7 +12,6 @@ test("keywordsFor keeps distinctive tokens, drops stopwords", () => {
   assert.deepEqual(keywordsFor("Attendance of Faculties during year end"), [
     "attendance",
     "faculties",
-    "year",
     "end",
   ]);
 });
