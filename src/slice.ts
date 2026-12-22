@@ -216,7 +216,7 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
       : false;
   }
   if (profile.primary.includes("harvard")) return primaryHits >= 2;
-  if (profile.primary.includes("convocation")) return primaryHits >= 1 && aliasHits >= 1;
+  if (profile.primary.includes("convocation")) return (primaryHits >= 1 && aliasHits >= 1) || aliasHits >= 2;
   if (profile.primary.includes("literacy")) {
     return scored.primaryMatched.includes("literacy") || scored.aliasMatched.some((term) => term === "training" || term === "awareness");
   }
