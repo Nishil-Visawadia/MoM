@@ -275,7 +275,7 @@ export function retrieveTranscriptPassages(
 
     // Some meetings close with a final unlisted follow-up instead of saying "other
     // business". Capture only substantive remarks after an explicit meeting-close cue.
-    const closePattern = /\b(that's all|that is all|that's it|that is it|this is the end|thank you very much|meeting is over)\b/i;
+    const closePattern = /\b(that's all|that is all|that's it|that is it|this is the end|meeting is over)\b/i;
     let closeIndex = -1;
     for (let i = 0; i < cues.length; i++) if (closePattern.test(cues[i].text)) closeIndex = i;
     if (closeIndex >= 0) {
