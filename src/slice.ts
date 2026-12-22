@@ -30,7 +30,7 @@ export interface Span {
 export function keywordsFor(title: string): string[] {
   const generic = new Set(["upcoming", "meeting", "batch", "year", "update", "updates", "new", "other", "agenda"]);
   const toks = tokenize(title).filter(
-    (w) => w.length >= 2 && !/^\\d+$/.test(w) && !STOPWORDS.has(w) && !generic.has(w),
+    (w) => w.length >= 2 && !/^\d+$/.test(w) && !STOPWORDS.has(w) && !generic.has(w),
   );
   const seen = new Set<string>();
   const out: string[] = [];
