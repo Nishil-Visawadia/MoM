@@ -21,6 +21,7 @@ export interface Config {
     temperature?: number;
     maxTokens?: number; // whole-meeting mode
     maxTokensItem?: number; // per-item mode
+    maxPassageChars?: number; // maximum transcript chars sent for one agenda item
     timeoutMs?: number; // per-request (per-call in per-item mode)
     perItem?: boolean; // one LLM call per agenda item over its transcript span
     apiKey?: string;
@@ -51,6 +52,7 @@ export function makeEngine(config: Config): ExtractionEngine {
       temperature: config.local.temperature,
       maxTokens: config.local.maxTokens,
       maxTokensItem: config.local.maxTokensItem,
+      maxPassageChars: config.local.maxPassageChars,
       timeoutMs: config.local.timeoutMs,
       perItem: config.local.perItem,
       // per-item span locating reuses the extractive slicer and its config knobs
