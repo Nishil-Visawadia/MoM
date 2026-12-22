@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keywordsFor, sliceTranscript } from "../src/slice.ts";
+import { keywordsFor, retrieveTranscriptPassages, sliceTranscript } from "../src/slice.ts";
 import type { Cue } from "../src/types.ts";
 
 function cuesOf(texts: string[]): Cue[] {
@@ -63,4 +63,45 @@ test("sliceTranscript locates long ERP agenda titles without requiring 40 percen
     "Certificate Distribution Ceremony at Shirdi- (PGPTM)- Batch II (24/11/2026) RA",
   ], { minFound: 0.4, window: 3 });
   assert.equal(spans[0].found, true);
+});
+
+
+test("multi-passage retrieval finds the same agenda topic in separate parts of the transcript", () => {
+  const cues = cuesOf([
+    "Good morning everyone, let us begin the meeting.",
+    "The Harvard cost study was introduced for review.",
+    "The team compared the cost assumptions and the methodology.",
+    "We will now move to the alumni engagement update.",
+    "The alumni team shared its progress with the students.",
+    "A separate point was raised about classroom schedules.",
+    "Returning to the Harvard study, the revised costing assumptions were reviewed.",
+    "The Harvard analysis needs one more comparison before it is finalised.",
+    "The next item concerns the language laboratory.",
+    "The language lab will use digital tools for communication practice.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting");
+  assert.ok(passages.length >= 2, "both non-contiguous discussions should be retrieved");
+  const retrievedText = passages.map((p) => cues.slice(p.start, p.end).map((x) => x.text).join(" ")).join(" ");
+  assert.match(retrievedText, /introduced for review/i);
+  assert.match(retrievedText, /revised costing assumptions/i);
+  assert.ok(!retrievedText.includes("language laboratory"), "unrelated agenda content should not be selected");
+});
+
+test("multi-passage retrieval recognises common agenda wording variants", () => {
+  const cues = cuesOf([
+    "The committee discussed the graduation ceremony for the outgoing batch.",
+    "The date will be coordinated with the academic office.",
+    "The placement report was presented.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Upcoming Convocation 2026 batch 2024-2026");
+  assert.ok(passages.length > 0, "graduation wording should match a convocation agenda");
+  assert.match(cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" "), /graduation ceremony/i);
+});
+
+test("multi-passage retrieval returns no evidence for a genuinely unrelated agenda", () => {
+  const cues = cuesOf([
+    "The language laboratory was discussed.",
+    "Faculty members reviewed the placement report.",
+  ]);
+  assert.deepEqual(retrieveTranscriptPassages(cues, "Zebra Migration Project"), []);
 });
