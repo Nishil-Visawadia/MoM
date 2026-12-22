@@ -94,7 +94,7 @@ test("multi-passage retrieval finds the same agenda topic in separate parts of t
 
 test("multi-passage retrieval recognises common agenda wording variants", () => {
   const cues = cuesOf([
-    "The committee discussed the graduation ceremony for the outgoing batch.",
+    "The graduation ceremony for the outgoing batch was announced, and 606 students registered.",
     "The date will be coordinated with the academic office.",
     "The placement report was presented.",
   ]);
