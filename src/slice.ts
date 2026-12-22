@@ -255,21 +255,45 @@ export function retrieveTranscriptPassages(
   if (/^\s*other\s+agenda\s*$/i.test(title)) {
     const markers = /\b(any other (?:business|agenda|points?|matter|items?)|other (?:business|points?|matters?|agenda)|additional (?:points?|items?)|miscellaneous|anything else)\b/i;
     const hits = cues.flatMap((cue, index) => markers.test(cue.text) ? [index] : []);
-    const spans = hits
-      .map((index) => ({
-        start: Math.max(0, index - 1),
-        end: Math.min(cues.length, index + 2),
-        score: 1,
-        matchedTerms: ["explicit other-agenda marker"],
-      }))
-      .sort((a, b) => a.start - b.start);
-    const merged: RetrievedPassage[] = [];
-    for (const span of spans) {
-      const previous = merged[merged.length - 1];
-      if (previous && span.start <= previous.end) previous.end = Math.max(previous.end, span.end);
-      else merged.push(span);
+    if (hits.length) {
+      const spans = hits
+        .map((index) => ({
+          start: Math.max(0, index - 1),
+          end: Math.min(cues.length, index + 2),
+          score: 1,
+          matchedTerms: ["explicit other-agenda marker"],
+        }))
+        .sort((a, b) => a.start - b.start);
+      const merged: RetrievedPassage[] = [];
+      for (const span of spans) {
+        const previous = merged[merged.length - 1];
+        if (previous && span.start <= previous.end) previous.end = Math.max(previous.end, span.end);
+        else merged.push(span);
+      }
+      return merged.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4)));
     }
-    return merged.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4)));
+
+    // Some meetings close with a final unlisted follow-up instead of saying "other
+    // business". Capture only substantive remarks after an explicit meeting-close cue.
+    const closePattern = /\\b(that's all|that is all|that's it|that is it|this is the end|thank you very much|meeting is over)\\b/i;
+    let closeIndex = -1;
+    for (let i = 0; i < cues.length; i++) if (closePattern.test(cues[i].text)) closeIndex = i;
+    if (closeIndex >= 0) {
+      const tailStart = closeIndex + 1;
+      const tail = cues.slice(tailStart);
+      const hasSubstantiveTail = tail.some((cue) =>
+        cue.text.trim().length >= 20 && !/^(?:okay|yes|yeah|thank you|thanks)[.!\\s]*$/i.test(cue.text.trim()),
+      );
+      if (hasSubstantiveTail) {
+        return [{
+          start: tailStart,
+          end: cues.length,
+          score: 1,
+          matchedTerms: ["substantive post-meeting closing remarks"],
+        }];
+      }
+    }
+    return [];
   }
 
   const profile = retrievalProfile(title);
