@@ -270,7 +270,7 @@ export function retrieveTranscriptPassages(
   const profile = retrievalProfile(title);
   if (!profile.primary.length) return [];
   const otherProfiles = agendaTitles
-    .filter((agendaTitle) => agendaTitle !== title && !/^\\s*other\\s+agenda\\s*$/i.test(agendaTitle))
+    .filter((agendaTitle) => agendaTitle !== title && !/^\s*other\s+agenda\s*$/i.test(agendaTitle))
     .map(retrievalProfile)
     .filter((other) => other.primary.length > 0);
   const isOtherAgendaAt = (start: number): boolean => {
