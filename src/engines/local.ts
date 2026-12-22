@@ -61,7 +61,7 @@ const SYSTEM_ITEM = [
   "Rules:",
   "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
   '- "discussion": provide as many concise, information-rich bullet points as the evidence supports (typically 3-6; never invent details to reach a count). Encode them as newline-separated "- " lines inside the JSON string. Preserve concrete facts: dates, times, numbers, names, options considered, reasons, proposals, constraints, and follow-up actions. Do not compress a detailed discussion into a generic sentence.',
-  '- "decision": include ONLY a decision explicitly approved, agreed, confirmed, finalized, or resolved in the passage. A suggestion, proposal, recommendation, request, or plan under discussion is NOT a decision; keep it in discussion and return "Not defined" for decision unless acceptance is explicit.',
+  '- "decision": include an outcome that was explicitly decided, confirmed, or stated as the adopted plan, including definite dates/times and agreed next steps. Phrases such as "we will", "is scheduled", "will be held", or "we plan to do this as of now" can indicate a decision when stated as the current course of action. Do NOT upgrade a suggestion, proposal, recommendation, or tentative option into a decision unless acceptance is clear. If only possibilities are discussed, return "Not defined".',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
   "- The input may contain multiple non-contiguous transcript excerpts. Use relevant evidence from ALL excerpts, but include ONLY material about the named agenda item.",
   "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic. If an excerpt is unrelated, ignore it.",
@@ -120,7 +120,7 @@ function responsibilitySupported(name: string, passage: string): boolean {
   // At least one distinctive part of the name and explicit ownership language
   // must occur in this agenda's own evidence, not elsewhere in the meeting.
   const namePresent = tokens.length > 0 && tokens.some((token) => lower.includes(token));
-  const assignmentPresent = /\b(responsibility|responsible|assigned|owner)\b|\bwill\s+(?:lead|handle|coordinate|organise|organize|arrange|take|send|prepare|manage|conduct)\b|\bto be handled by\b|\btake forward\b|\blook after\b/i.test(passage);
+  const assignmentPresent = /\b(responsibility|responsible|assigned|owner)\b|\bwill\s+(?:lead|handle|coordinate|organise|organize|arrange|take|send|prepare|manage|conduct)\b|\b(?:is|are|was|were)\s+(?:leading|coordinating|managing|organising|organizing|handling)\b|\b(?:taking charge|in charge|led by|anchored by|organized by|organised by|asked to|please look into|should initiate|take forward|look after)\b|\bto be handled by\b/i.test(passage);
   return namePresent && assignmentPresent;
 }
 
