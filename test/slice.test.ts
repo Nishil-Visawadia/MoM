@@ -68,23 +68,28 @@ test("sliceTranscript locates long ERP agenda titles without requiring 40 percen
 
 test("multi-passage retrieval finds the same agenda topic in separate parts of the transcript", () => {
   const cues = cuesOf([
-    "Good morning everyone, let us begin the meeting.",
     "The Harvard cost study was introduced for review.",
-    "The team compared the cost assumptions and the methodology.",
-    "We will now move to the alumni engagement update.",
-    "The alumni team shared its progress with the students.",
-    "A separate point was raised about classroom schedules.",
-    "Returning to the Harvard study, the revised costing assumptions were reviewed.",
+    "The team compared the cost assumptions and methodology.",
+    "The Alumni Insights session was next on the agenda.",
+    "Alumni shared their progress with students.",
+    "The classroom incident review began.",
+    "Returning to the Harvard study, revised costing assumptions were reviewed.",
     "The Harvard analysis needs one more comparison before it is finalised.",
-    "The next item concerns the language laboratory.",
+    "The Language Lab was the next item.",
     "The language lab will use digital tools for communication practice.",
   ]);
-  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting", {}, ["Harvard Cost Study Meeting", "Language Lab"]);
+  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting", {}, [
+    "Harvard Cost Study Meeting",
+    "Alumni Insights",
+    "Unwanted Events in Class",
+    "Language Lab",
+  ]);
   assert.ok(passages.length >= 2, "both non-contiguous discussions should be retrieved");
   const retrievedText = passages.map((p) => cues.slice(p.start, p.end).map((x) => x.text).join(" ")).join(" ");
   assert.match(retrievedText, /introduced for review/i);
   assert.match(retrievedText, /revised costing assumptions/i);
-  assert.ok(!retrievedText.includes("language laboratory"), "unrelated agenda content should not be selected");
+  assert.doesNotMatch(retrievedText, /Alumni Insights session/i, "the intervening agenda should not be copied");
+  assert.doesNotMatch(retrievedText, /Language Lab was the next item/i, "the following agenda should not be copied");
 });
 
 test("multi-passage retrieval recognises common agenda wording variants", () => {
