@@ -187,12 +187,21 @@ export function retrieveTranscriptPassages(
   if (/^\s*other\s+agenda\s*$/i.test(title)) {
     const markers = /\b(any other (?:business|agenda|points?|matter|items?)|other (?:business|points?|matters?|agenda)|additional (?:points?|items?)|miscellaneous|anything else)\b/i;
     const hits = cues.flatMap((cue, index) => markers.test(cue.text) ? [index] : []);
-    return hits.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4))).map((index) => ({
-      start: Math.max(0, index - 1),
-      end: Math.min(cues.length, index + 2),
-      score: 1,
-      matchedTerms: ["explicit other-agenda marker"],
-    }));
+    const spans = hits
+      .map((index) => ({
+        start: Math.max(0, index - 1),
+        end: Math.min(cues.length, index + 2),
+        score: 1,
+        matchedTerms: ["explicit other-agenda marker"],
+      }))
+      .sort((a, b) => a.start - b.start);
+    const merged: RetrievedPassage[] = [];
+    for (const span of spans) {
+      const previous = merged[merged.length - 1];
+      if (previous && span.start <= previous.end) previous.end = Math.max(previous.end, span.end);
+      else merged.push(span);
+    }
+    return merged.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4)));
   }
 
   const terms = retrievalTerms(title);
