@@ -1,10 +1,9 @@
-// Map each agenda pointer to a span of the transcript, using keyword evidence.
+// Transcript retrieval helpers for agenda-based meeting extraction.
 //
-// Strategy (no model): for each agenda, score every sliding window of cues by the
-// fraction of the agenda's keywords present; the window with the strongest evidence is the
-// agenda's "peak". Peaks are ordered by position and spans are carved with Voronoi midpoints
-// between adjacent peaks. This stays robust when the spoken order differs from the agenda
-// order. An agenda whose best window is below `minFound` is marked not-found.
+// sliceTranscript is retained for the extractive baseline. The local LLM engine uses
+// retrieveTranscriptPassages instead: each agenda item is searched independently across
+// the complete transcript, so agenda order and another item's peak cannot create empty
+// Voronoi spans or hide discussions that resume later.
 import type { Cue } from "./types.ts";
 import { tokenize, STOPWORDS } from "./text.ts";
 
@@ -13,6 +12,8 @@ export interface SliceOpts {
   minFound?: number;
   /** number of cues in the evidence window (default 4) */
   window?: number;
+  /** maximum separate transcript passages retrieved for one agenda item (default 4) */
+  maxPassages?: number;
 }
 
 export interface Span {
@@ -26,7 +27,14 @@ export interface Span {
   peakScore: number;
 }
 
-/** Distive keyword tokens for an agenda title, in order, deduped. */
+export interface RetrievedPassage {
+  start: number;
+  end: number;
+  score: number;
+  matchedTerms: string[];
+}
+
+/** Distinctive keyword tokens for an agenda title, in order, deduped. */
 export function keywordsFor(title: string): string[] {
   const generic = new Set(["upcoming", "meeting", "batch", "year", "update", "updates", "new", "other", "agenda"]);
   const toks = tokenize(title).filter(
@@ -46,6 +54,151 @@ export function keywordsFor(title: string): string[] {
 function coverage(lowerText: string, kws: string[]): number {
   if (!kws.length) return 0;
   return kws.filter((k) => lowerText.includes(k)).length / kws.length;
+}
+
+/** Common speech/transcription variants for agenda terms; intentionally conservative. */
+const TERM_ALIASES: Record<string, string[]> = {
+  convocation: ["graduation", "degree ceremony", "graduating ceremony"],
+  certificate: ["certification", "certificate ceremony", "distribution ceremony"],
+  alumni: ["alumnus", "alumna", "former students", "graduates"],
+  "ai": ["artificial intelligence"],
+  literacy: ["awareness", "ai training", "digital literacy"],
+  "case": ["case study", "case writing"],
+  research: ["research work", "scholarly work"],
+  "round": ["roundtable", "round table", "industry conference"],
+  industry: ["corporate", "industry dignitaries", "industry partners"],
+  ideathon: ["ideation", "innovation challenge", "idea competition"],
+  "we": ["webiz", "we biz"],
+  avsar: ["we avsar", "avsar"],
+  "blood": ["blood donation", "donor camp"],
+  donation: ["donor camp", "blood camp"],
+  "skill": ["vocational", "skill development", "skills university"],
+  university: ["higher education", "skills university"],
+  "language": ["lsrw", "language proficiency", "communication skills"],
+  lab: ["language lab", "language laboratory"],
+  "harvard": ["hbs", "harvard business school"],
+  cost: ["costing", "expenditure", "expense", "cost analysis"],
+  study: ["analysis", "cost study"],
+  unwanted: ["incident", "misconduct", "disciplinary", "classroom issue"],
+  events: ["incident", "misconduct", "classroom issue"],
+  class: ["classroom", "classroom incident", "classroom behaviour", "classroom behavior"],
+  birthday: ["birth anniversary", "birthday celebration"],
+  welcome: ["joining", "joined", "onboarding", "new colleague", "new faculty"],
+  joinee: ["joiner", "joining", "joined", "new colleague", "new faculty"],
+  accolades: ["award", "awards", "recognition", "achievement", "publication", "patent"],
+  faculty: ["professor", "teaching staff", "academic staff"],
+  "thought": ["thought leadership", "expert video", "leadership video"],
+  leadership: ["thought leadership", "expert video"],
+  videos: ["video", "recording", "recorded message"],
+};
+
+function editDistanceAtMostOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (Math.abs(a.length - b.length) > 1 || Math.min(a.length, b.length) < 5) return false;
+  let i = 0;
+  let j = 0;
+  let edits = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++edits > 1) return false;
+    if (a.length > b.length) i++;
+    else if (b.length > a.length) j++;
+    else { i++; j++; }
+  }
+  if (i < a.length || j < b.length) edits++;
+  return edits <= 1;
+}
+
+function retrievalTerms(title: string): string[] {
+  // Dates, batch numbers and punctuation add noise to lexical matching. Names remain,
+  // because a speaker/owner name can be the strongest cue for a short agenda heading.
+  const clean = title
+    .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, " ")
+    .replace(/\b20\d{2}\b/g, " ");
+  const base = keywordsFor(clean);
+  const expanded = new Set(base);
+  for (const term of base) {
+    for (const alias of TERM_ALIASES[term] ?? []) {
+      for (const token of tokenize(alias)) {
+        if (token.length >= 3 && !STOPWORDS.has(token)) expanded.add(token);
+      }
+    }
+  }
+  return [...expanded];
+}
+
+function scoreWindow(text: string, terms: string[]): { score: number; matchedTerms: string[] } {
+  const words = new Set(tokenize(text));
+  const matchedTerms: string[] = [];
+  let possibleWeight = 0;
+  let matchedWeight = 0;
+  for (const term of terms) {
+    // Very short terms such as "AI" are useful, but weak evidence on their own.
+    const weight = term.length <= 2 ? 0.2 : term.length <= 4 ? 0.65 : 1;
+    possibleWeight += weight;
+    let matched = words.has(term);
+    if (!matched && term.length >= 5) {
+      for (const word of words) {
+        if (editDistanceAtMostOne(term, word)) { matched = true; break; }
+      }
+    }
+    if (matched) {
+      matchedWeight += weight;
+      matchedTerms.push(term);
+    }
+  }
+  return {
+    score: possibleWeight ? matchedWeight / possibleWeight : 0,
+    matchedTerms,
+  };
+}
+
+/**
+ * Search the complete transcript independently for each agenda item and return several
+ * high-evidence, non-duplicate windows. This restores coverage without sending the whole
+ * transcript to the model or assigning unrelated sections by agenda order.
+ */
+export function retrieveTranscriptPassages(
+  cues: Cue[],
+  title: string,
+  opts: SliceOpts = {},
+): RetrievedPassage[] {
+  if (!cues.length) return [];
+  const terms = retrievalTerms(title);
+  if (!terms.length) return [];
+  const windowSize = Math.min(cues.length, Math.max(4, (opts.window ?? 3) * 2));
+  const maxPassages = Math.max(1, Math.min(6, opts.maxPassages ?? 4));
+  const candidates: RetrievedPassage[] = [];
+
+  for (let start = 0; start < cues.length; start++) {
+    const end = Math.min(cues.length, start + windowSize);
+    const text = cues.slice(start, end).map((cue) => cue.text).join(" ");
+    const scored = scoreWindow(text, terms);
+    // Require at least one substantive term. Generic/short words alone must not cause
+    // a random passage to be attached to an agenda item.
+    const substantiveHit = scored.matchedTerms.some((term) => term.length >= 5);
+    if (substantiveHit && scored.score >= 0.08) {
+      candidates.push({ start, end, score: scored.score, matchedTerms: scored.matchedTerms });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.start - b.start);
+  const selected: RetrievedPassage[] = [];
+  for (const candidate of candidates) {
+    const overlaps = selected.some((picked) => {
+      const intersection = Math.max(0, Math.min(candidate.end, picked.end) - Math.max(candidate.start, picked.start));
+      const shorter = Math.min(candidate.end - candidate.start, picked.end - picked.start);
+      return shorter > 0 && intersection / shorter >= 0.5;
+    });
+    if (!overlaps) selected.push(candidate);
+    if (selected.length >= maxPassages) break;
+  }
+
+  return selected.sort((a, b) => a.start - b.start);
 }
 
 export function sliceTranscript(cues: Cue[], titles: string[], opts: SliceOpts = {}): Span[] {
@@ -85,10 +238,6 @@ export function sliceTranscript(cues: Cue[], titles: string[], opts: SliceOpts =
       pointer: pk.pointer,
       start,
       end,
-      // Long ERP titles often contain dates, initials and programme codes.
-      // Requiring 40% of every token makes genuine agenda items impossible to
-      // locate. For long titles require at least two meaningful keyword hits;
-      // short titles retain the configured ratio to avoid weak matches.
       found: pk.peakScore >= Math.min(minFound, 2 / Math.max(1, keywordsFor(pk.pointer).length)),
       peakCue: pk.peakCue,
       peakScore: pk.peakScore,
