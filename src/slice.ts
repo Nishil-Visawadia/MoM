@@ -58,38 +58,48 @@ function coverage(lowerText: string, kws: string[]): number {
 
 /** Common speech/transcription variants for agenda terms; intentionally conservative. */
 const TERM_ALIASES: Record<string, string[]> = {
-  convocation: ["graduation", "degree ceremony", "graduating ceremony"],
-  certificate: ["certification", "certificate ceremony", "distribution ceremony"],
+  convocation: ["graduation", "degree ceremony", "graduating ceremony", "students registered", "parents registered", "convocation date"],
+  certificate: ["certification", "certificate ceremony"],
+  shirdi: ["shiridi", "sherdi", "shirley", "shidi", "sherdiand"],
   alumni: ["alumnus", "alumna", "former students", "graduates"],
-  "ai": ["artificial intelligence"],
+  ebiz: ["ebusiness", "e business", "e biz"],
+  pgpm: ["pgdm"],
+  ai: ["artificial intelligence"],
   literacy: ["awareness", "ai training", "digital literacy"],
-  "case": ["case study", "case writing"],
+  case: ["case study", "case writing"],
   research: ["research work", "scholarly work"],
-  "round": ["roundtable", "round table", "industry conference"],
+  round: ["roundtable", "round table"],
+  table: ["roundtable", "round table"],
   industry: ["corporate", "industry dignitaries", "industry partners"],
-  ideathon: ["ideation", "innovation challenge", "idea competition"],
-  "we": ["webiz", "we biz"],
+  ideathon: ["ideation", "innovation challenge", "idea competition", "competition"],
+  webiz: ["webizfest", "we biz", "we biz fest"],
+  fest: ["webizfest", "festival"],
   avsar: ["we avsar", "avsar"],
-  "blood": ["blood donation", "donor camp"],
+  blood: ["blood donation", "donor camp"],
   donation: ["donor camp", "blood camp"],
-  "skill": ["vocational", "skill development", "skills university"],
+  camp: ["blood donation camp"],
+  skill: ["vocational", "skill development", "skills university"],
   university: ["higher education", "skills university"],
-  "language": ["lsrw", "language proficiency", "communication skills"],
-  lab: ["language lab", "language laboratory"],
-  "harvard": ["hbs", "harvard business school"],
-  cost: ["costing", "expenditure", "expense", "cost analysis"],
-  study: ["analysis", "cost study"],
-  unwanted: ["incident", "misconduct", "disciplinary", "classroom issue"],
-  events: ["incident", "misconduct", "classroom issue"],
-  class: ["classroom", "classroom incident", "classroom behaviour", "classroom behavior"],
+  language: ["lsrw", "language proficiency", "communication skills"],
+  lab: ["language laboratory"],
+  cost: ["costing", "expenditure", "expense"],
+  study: ["cost study"],
+  unwanted: ["incident", "misconduct", "disciplinary", "complaint", "complained", "altercation", "misbehaving", "red flags", "student concerns"],
+  events: ["incident", "misconduct", "complaint", "complained", "altercation", "misbehaving", "red flags"],
+  class: ["classroom", "classroom incident", "classroom behaviour", "classroom behavior", "student behaviour", "student behavior"],
+  sensitization: ["student concerns", "student complaints", "red flags", "classroom", "student behaviour", "student behavior"],
+  gen: ["students", "young generation", "classroom"],
+  faculties: ["faculty members", "teaching staff"],
   birthday: ["birth anniversary", "birthday celebration"],
-  welcome: ["joining", "joined", "onboarding", "new colleague", "new faculty"],
-  joinee: ["joiner", "joining", "joined", "new colleague", "new faculty"],
+  welcome: ["joining", "joined", "onboarding", "new colleague", "new faculty", "new member", "member of our family"],
+  joinee: ["joiner", "joining", "joined", "new colleague", "new faculty", "new member", "member of our family"],
   accolades: ["award", "awards", "recognition", "achievement", "publication", "patent"],
-  faculty: ["professor", "teaching staff", "academic staff"],
-  "thought": ["thought leadership", "expert video", "leadership video"],
+  thought: ["thought leadership", "expert video", "leadership video"],
   leadership: ["thought leadership", "expert video"],
   videos: ["video", "recording", "recorded message"],
+  scholarship: ["scholarships", "funding", "grant"],
+  bamberg: ["banglog", "bangburg", "bamburg", "university of banglog", "university of bangburg"],
+  jesal: ["jisel", "jaisal"],
 };
 
 function editDistanceAtMostOne(a: string, b: string): boolean {
@@ -113,61 +123,90 @@ function editDistanceAtMostOne(a: string, b: string): boolean {
   return edits <= 1;
 }
 
-function retrievalTerms(title: string): string[] {
-  // Dates, batch numbers and punctuation add noise to lexical matching. Names remain,
-  // because a speaker/owner name can be the strongest cue for a short agenda heading.
+interface RetrievalProfile {
+  primary: string[];
+  aliases: string[];
+  owners: string[];
+  acronyms: Set<string>;
+}
+
+function retrievalProfile(title: string): RetrievalProfile {
   const clean = title
     .replace(/\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b/g, " ")
     .replace(/\b20\d{2}\b/g, " ");
-  const base = keywordsFor(clean);
-  const expanded = new Set(base);
-  for (const term of base) {
+  const parts = clean.split(/[()]/);
+  const primary = keywordsFor(parts[0] ?? "");
+  const acronyms = new Set(
+    [...clean.matchAll(/\b[A-Z][A-Z0-9]{2,}\b/g)].map((match) => match[0].toLowerCase()),
+  );
+
+  // Keep programme identifiers such as PGPTM/PGPM, but do not turn presenter names
+  // inside parentheses into topic keywords. Names are a separate, weaker evidence lane.
+  for (const part of parts.slice(1)) {
+    const ids = [...part.matchAll(/\b[A-Z][A-Z0-9]{2,}\b/g)].map((match) => match[0].toLowerCase());
+    for (const id of ids) if (!primary.includes(id)) primary.push(id);
+  }
+  const ownerStop = new Set(["dr", "mr", "mrs", "ms", "prof", "professor", "sir", "maam", "ma'am"]);
+  const owners = [...new Set(parts.slice(1).flatMap((part) => tokenize(part))
+    .filter((word) => word.length >= 3 && !STOPWORDS.has(word) && !ownerStop.has(word) && !/^\d+$/.test(word)))];
+
+  const aliases = new Set<string>();
+  for (const term of primary) {
     for (const alias of TERM_ALIASES[term] ?? []) {
       for (const token of tokenize(alias)) {
-        if (token.length >= 3 && !STOPWORDS.has(token)) expanded.add(token);
+        if (token.length >= 3 && !STOPWORDS.has(token)) aliases.add(token);
       }
     }
   }
-  return [...expanded];
+  return { primary, aliases: [...aliases], owners, acronyms };
 }
 
 const WEAK_SHORT_TERMS = new Set([
   "case", "team", "work", "year", "plan", "role", "view", "good", "need", "will",
   "from", "more", "they", "also", "with", "that", "then", "than", "when", "what",
-  "have", "been", "were", "done", "make", "does", "will", "can", "into", "over",
-  "under", "one", "any", "all", "for", "new", "other", "item", "items",
+  "have", "been", "were", "done", "make", "does", "can", "into", "over", "under",
+  "one", "any", "all", "for", "new", "other", "item", "items",
 ]);
 
-function isSubstantiveTerm(term: string): boolean {
-  // Keep short programme/acronym tokens such as GDPI, APG, PGPM and EBIZ,
-  // while preventing ordinary short words from becoming evidence on their own.
-  return term.length >= 5 || (term.length >= 3 && !WEAK_SHORT_TERMS.has(term));
+function matchesTerm(term: string, words: Set<string>): boolean {
+  if (words.has(term)) return true;
+  if (term.length < 5) return false;
+  for (const word of words) if (editDistanceAtMostOne(term, word)) return true;
+  return false;
 }
 
-function scoreWindow(text: string, terms: string[]): { score: number; matchedTerms: string[] } {
+function scoreWindow(text: string, profile: RetrievalProfile): {
+  score: number;
+  primaryMatched: string[];
+  aliasMatched: string[];
+  ownerMatched: string[];
+} {
   const words = new Set(tokenize(text));
-  const matchedTerms: string[] = [];
-  let possibleWeight = 0;
-  let matchedWeight = 0;
-  for (const term of terms) {
-    // Very short terms such as "AI" are useful, but weak evidence on their own.
-    const weight = term.length <= 2 ? 0.2 : term.length <= 4 ? 0.65 : 1;
-    possibleWeight += weight;
-    let matched = words.has(term);
-    if (!matched && term.length >= 5) {
-      for (const word of words) {
-        if (editDistanceAtMostOne(term, word)) { matched = true; break; }
-      }
-    }
-    if (matched) {
-      matchedWeight += weight;
-      matchedTerms.push(term);
-    }
-  }
+  const primaryMatched = profile.primary.filter((term) => matchesTerm(term, words));
+  const aliasMatched = profile.aliases.filter((term) => matchesTerm(term, words));
+  const ownerMatched = profile.owners.filter((term) => matchesTerm(term, words));
+  const denominator = profile.primary.length + profile.aliases.length * 0.45 + profile.owners.length * 0.2;
+  const numerator = primaryMatched.length + aliasMatched.length * 0.45 + ownerMatched.length * 0.2;
   return {
-    score: possibleWeight ? matchedWeight / possibleWeight : 0,
-    matchedTerms,
+    score: denominator ? numerator / denominator : 0,
+    primaryMatched,
+    aliasMatched,
+    ownerMatched,
   };
+}
+
+function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof scoreWindow>): boolean {
+  const primaryHits = scored.primaryMatched.length;
+  const aliasHits = scored.aliasMatched.length;
+  const ownerHits = scored.ownerMatched.length;
+  if (profile.primary.length === 0) return false;
+  if (profile.primary.every((term) => profile.acronyms.has(term))) return primaryHits >= 1;
+  if (profile.primary.length === 1) return primaryHits >= 1 || aliasHits >= 2;
+  if (primaryHits >= 2) return true;
+  if (primaryHits >= 1 && (aliasHits >= 1 || ownerHits >= 1)) return true;
+  if (primaryHits === 0 && aliasHits >= 2) return true;
+  if (primaryHits === 0 && ownerHits >= 1 && aliasHits >= 1) return true;
+  return false;
 }
 
 /**
