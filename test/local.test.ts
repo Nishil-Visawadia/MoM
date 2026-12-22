@@ -294,5 +294,5 @@ test("per-item mode combines separate relevant transcript excerpts without sendi
   assert.match(prompt, /revised costing assumptions/i);
   assert.doesNotMatch(prompt, /language laboratory/i, "unrelated topics must not be included");
   assert.equal(result[0].located, true);
-  assert.equal(result[0].discussion.includes("revised costing"), true);
+  assert.equal(result[0].discussion.toLowerCase().includes("revised costing"), true);
 });
