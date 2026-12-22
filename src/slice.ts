@@ -326,8 +326,8 @@ export function retrieveTranscriptPassages(
     if (selected.length >= maxPassages) break;
   }
 
-  // Keep a small amount of neighbouring context around evidence-bearing cues. This is
-  // important for dates, numbers and follow-up details that are spoken in the next cue.
+  // Keep a bounded context window around evidence-bearing cues. This is important
+  // because dates, quantities, explanations and action details often follow the topic cue.
   const expanded = selected
     .map((item) => {
       const hitCues: number[] = [];
