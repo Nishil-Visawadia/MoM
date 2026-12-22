@@ -10,7 +10,7 @@
 // model (qwen3) cannot spend minutes on a hidden reasoning trace; non-thinking models ignore it.
 import type { AgendaResult, ExtractionEngine, Transcript } from "../types.ts";
 import { toTranscriptText } from "../vtt.ts";
-import { sliceTranscript, type SliceOpts } from "../slice.ts";
+import { retrieveTranscriptPassages, type SliceOpts } from "../slice.ts";
 import { NOT_DEFINED } from "../postprocess.ts";
 
 export interface LocalOpts {
@@ -23,15 +23,15 @@ export interface LocalOpts {
   temperature?: number;
   /** completion budget, whole-meeting mode (default 8192) */
   maxTokens?: number;
-  /** completion budget, per-item mode (default 512 — one object of three short fields) */
+  /** completion budget, per-item mode (default 768 — supports detailed discussions) */
   maxTokensItem?: number;
   /** per-request timeout; in per-item mode, per call (default 300000) */
   timeoutMs?: number;
   /** one call per agenda item over its transcript span (recommended for CPU hosts) */
   perItem?: boolean;
-  /** span-locating tuning for per-item mode (reuses the extractive slicer) */
+  /** transcript retrieval tuning for per-item mode */
   slice?: SliceOpts;
-  /** hard character budget for each agenda passage (default 9000) */
+  /** hard character budget across all retrieved passages for one agenda item (default 9000) */
   maxPassageChars?: number;
   /** dependency injection for tests */
   fetchImpl?: (input: string, init?: unknown) => Promise<unknown>;
@@ -55,17 +55,17 @@ const SYSTEM = [
 /** Per-item prompt: short enough that a 4-8B model keeps every rule in attention, with two
  *  few-shot examples (one with a decision+owner, one "Not defined") to fix the field habits. */
 const SYSTEM_ITEM = [
-  "You fill three fields of faculty meeting minutes from a transcript passage.",
+  "You fill three fields of faculty meeting minutes from several retrieved transcript passages for one agenda item.",
   "",
   'Output exactly one JSON object and nothing else — no markdown, no code fences, no text before or after: {"discussion": "...", "decision": "...", "responsibility": "..."}',
   "",
   "Rules:",
   "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
-  '- "discussion": 1-2 sentences, formal third-person passive ("...was discussed", "It was recommended..."), summarizing what was discussed for this agenda item.',
+  '- "discussion": provide 4-8 concise, information-rich bullet points (encoded as newline-separated "- " lines inside the JSON string). Preserve concrete facts: dates, times, numbers, names, options considered, reasons, proposals, constraints, and follow-up actions. Do not compress a detailed discussion into a generic sentence.',
   '- "decision": include ONLY a decision explicitly approved, agreed, confirmed, finalized, or resolved in the passage. A suggestion, proposal, recommendation, request, or plan under discussion is NOT a decision; keep it in discussion and return "Not defined" for decision unless acceptance is explicit.',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
-  "- Discuss ONLY the named agenda item. Ignore other subjects that happen to appear in the passage.",
-  "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic.",
+  "- The input may contain multiple non-contiguous transcript excerpts. Use relevant evidence from ALL excerpts, but include ONLY material about the named agenda item.",
+  "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic. If an excerpt is unrelated, ignore it.",
   '- If the passage does not clearly discuss this agenda item, set all three fields to "Not defined".',
   '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
   "",
@@ -256,45 +256,39 @@ export class LocalEngine implements ExtractionEngine {
     agenda: string[],
     signal?: AbortSignal,
   ): Promise<AgendaResult[]> {
-    const spans = sliceTranscript(transcript.cues, agenda, this.opts.slice);
-    const maxTokens = this.opts.maxTokensItem ?? 512;
+    const maxTokens = this.opts.maxTokensItem ?? 768;
     const maxPassageChars = Math.max(1000, this.opts.maxPassageChars ?? 9000);
     const out: AgendaResult[] = [];
     for (let i = 0; i < agenda.length; i++) {
-      const span = spans[i];
-
-      // Never send the entire meeting as a fallback. That caused cross-topic
-      // contamination and repeated large prompt-cache allocations on CPU hosts.
-      if (!span?.found) {
+      // Search the complete transcript independently for this agenda item. Multiple
+      // non-contiguous passages are allowed; no agenda item can steal another item's
+      // Voronoi span or become empty merely because two keyword peaks overlap.
+      const passages = retrieveTranscriptPassages(transcript.cues, agenda[i], this.opts.slice);
+      if (!passages.length) {
         out.push(nd(
           agenda[i],
-          "No sufficiently relevant transcript passage was found; skipped to avoid inventing or borrowing details from another agenda item.",
+          "No relevant transcript evidence was found after searching the full transcript; no model call was made.",
           false,
         ));
         continue;
       }
 
-      // Preserve the slicer's agenda boundary, but cap unusually broad spans.
-      // This prevents adjacent agenda items from leaking into one another.
-      let start = span.start;
-      let end = span.end;
-      if (end - start > 25) {
-        start = Math.max(start, span.peakCue - 8);
-        end = Math.min(end, span.peakCue + 17);
-      }
-      if (end <= start) {
-        start = Math.max(0, span.peakCue - 2);
-        end = Math.min(transcript.cues.length, span.peakCue + 3);
-      }
-      const selected = transcript.cues.slice(start, end);
-      const passage = boundedPassage(selected, maxPassageChars);
+      const perPassageBudget = Math.max(500, Math.floor(maxPassageChars / passages.length));
+      const passage = passages.map((item, index) => {
+        const selected = transcript.cues.slice(item.start, item.end);
+        const startSec = selected[0]?.start;
+        const endSec = selected[selected.length - 1]?.end;
+        const stamp = (sec: number | undefined) => sec === undefined ? "unknown" :
+          `${Math.floor(sec / 60).toString().padStart(2, "0")}:${Math.floor(sec % 60).toString().padStart(2, "0")}`;
+        return `[Relevant transcript excerpt ${index + 1}; ${stamp(startSec)}-${stamp(endSec)}; retrieval score ${item.score.toFixed(2)}]\n${boundedPassage(selected, perPassageBudget)}`;
+      }).join("\n\n");
       if (!passage.trim()) {
-        out.push(nd(agenda[i], "The located transcript passage was empty.", false));
+        out.push(nd(agenda[i], "The retrieved transcript passages were empty.", false));
         continue;
       }
 
-      const spanStartSec = selected[0]?.start;
-      const spanEndSec = selected[selected.length - 1]?.end;
+      const spanStartSec = transcript.cues[passages[0].start]?.start;
+      const spanEndSec = transcript.cues[passages[passages.length - 1].end - 1]?.end;
       try {
         const content = await this.chat(SYSTEM_ITEM, userPromptItem(agenda[i], passage), maxTokens, signal);
         const obj = parseObject(content);
