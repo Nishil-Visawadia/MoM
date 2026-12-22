@@ -202,18 +202,27 @@ export function retrieveTranscriptPassages(
   // Add a little surrounding context after ranking, then merge excerpts that are
   // part of the same continuous discussion. This gives the model complete sentences
   // without turning one topic into a transcript-wide fallback.
-  const context = 1;
   const expanded = selected
-    .map((item) => ({
-      ...item,
-      start: Math.max(0, item.start - context),
-      end: Math.min(cues.length, item.end + context),
-    }))
+    .map((item) => {
+      // Trim sliding windows to the cues that actually contain agenda evidence.
+      // This avoids attaching the next/previous agenda item just because it happened
+      // to fall inside a fixed-size context window.
+      const hitCues: number[] = [];
+      for (let i = item.start; i < item.end; i++) {
+        const cueScore = scoreWindow(cues[i].text, terms);
+        if (cueScore.matchedTerms.some((term) => term.length >= 5)) hitCues.push(i);
+      }
+      return {
+        ...item,
+        start: hitCues.length ? hitCues[0] : item.start,
+        end: hitCues.length ? hitCues[hitCues.length - 1] + 1 : item.end,
+      };
+    })
     .sort((a, b) => a.start - b.start);
   const merged: RetrievedPassage[] = [];
   for (const item of expanded) {
     const previous = merged[merged.length - 1];
-    if (previous && item.start <= previous.end) {
+    if (previous && item.start < previous.end) {
       previous.end = Math.max(previous.end, item.end);
       previous.score = Math.max(previous.score, item.score);
       previous.matchedTerms = [...new Set([...previous.matchedTerms, ...item.matchedTerms])];
