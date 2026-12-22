@@ -264,7 +264,7 @@ export class LocalEngine implements ExtractionEngine {
       // Search the complete transcript independently for this agenda item. Multiple
       // non-contiguous passages are allowed; no agenda item can steal another item's
       // Voronoi span or become empty merely because two keyword peaks overlap.
-      const passages = retrieveTranscriptPassages(transcript.cues, agenda[i], this.opts.slice);
+      const passages = retrieveTranscriptPassages(transcript.cues, agenda[i], this.opts.slice, agenda);
       if (!passages.length) {
         out.push(nd(
           agenda[i],
