@@ -102,9 +102,9 @@ function nd(pointer: string, error: string, located = true): AgendaResult {
 /** Keep a passage bounded. Long spans retain their beginning and ending with an explicit gap marker. */
 function boundedPassage(cues: { text: string }[], budgetChars: number): string {
   const lines = cues.map((c) => c.text.trim()).filter(Boolean);
-  const full = lines.join("\\n");
+  const full = lines.join("\n");
   if (full.length <= budgetChars) return full;
-  const marker = "\\n[...middle of this agenda discussion omitted to fit the context limit...]\\n";
+  const marker = "\n[...middle of this agenda discussion omitted to fit the context limit...]\n";
   const available = Math.max(200, budgetChars - marker.length);
   const head = Math.ceil(available * 0.6);
   const tail = available - head;
@@ -114,20 +114,20 @@ function boundedPassage(cues: { text: string }[], budgetChars: number): string {
 function responsibilitySupported(name: string, passage: string): boolean {
   if (name === NOT_DEFINED) return true;
   const tokens = name.toLowerCase()
-    .replace(/\\b(drs?|mrs?|professor|prof)\\.?\\b/g, "")
+    .replace(/\b(drs?|mrs?|professor|prof)\.?\b/g, "")
     .split(/[^a-z0-9]+/)
     .filter((token) => token.length >= 3);
   const lower = passage.toLowerCase();
   // At least one distinctive part of the name and explicit ownership language
   // must occur in this agenda's own evidence, not elsewhere in the meeting.
   const namePresent = tokens.length > 0 && tokens.some((token) => lower.includes(token));
-  const assignmentPresent = /\\b(assigned|responsib(?:le|ility)|owner|will lead|will handle|will coordinate|will organise|will organize|will arrange|will take|to be handled by|take forward|look after)\\b/i.test(passage);
+  const assignmentPresent = /\b(assigned|responsib(?:le|ility)|owner|will lead|will handle|will coordinate|will organise|will organize|will arrange|will take|to be handled by|take forward|look after)\b/i.test(passage);
   return namePresent && assignmentPresent;
 }
 
 function isServiceFailure(err: unknown): boolean {
   const message = msg(err).toLowerCase();
-  return /http 5\\d\\d|fetch failed|econnrefused|econnreset|networkerror|timed? ?out|aborted|socket hang up/.test(message);
+  return /http 5\d\d|fetch failed|econnrefused|econnreset|networkerror|timed? ?out|aborted|socket hang up/.test(message);
 }
 
 function parseArray(content: string, pointers: string[]): AgendaResult[] {
