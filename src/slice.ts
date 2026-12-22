@@ -168,6 +168,20 @@ export function retrieveTranscriptPassages(
   opts: SliceOpts = {},
 ): RetrievedPassage[] {
   if (!cues.length) return [];
+
+  // "Other Agenda" is intentionally generic, so lexical title matching is impossible.
+  // Only retrieve it when the transcript itself contains an explicit closing marker.
+  if (/^\\s*other\\s+agenda\\s*$/i.test(title)) {
+    const markers = /\\b(any other (?:business|agenda|points?|matter|items?)|other (?:business|points?|matters?|agenda)|additional (?:points?|items?)|miscellaneous|anything else)\\b/i;
+    const hits = cues.flatMap((cue, index) => markers.test(cue.text) ? [index] : []);
+    return hits.slice(0, Math.max(1, Math.min(4, opts.maxPassages ?? 4))).map((index) => ({
+      start: Math.max(0, index - 1),
+      end: Math.min(cues.length, index + 2),
+      score: 1,
+      matchedTerms: ["explicit other-agenda marker"],
+    }));
+  }
+
   const terms = retrievalTerms(title);
   if (!terms.length) return [];
   const windowSize = Math.min(cues.length, Math.max(3, opts.window ?? 3));
