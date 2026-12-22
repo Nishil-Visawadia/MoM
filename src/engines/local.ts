@@ -62,7 +62,7 @@ const SYSTEM_ITEM = [
   "Rules:",
   "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
   '- "discussion": 1-2 sentences, formal third-person passive ("...was discussed", "It was recommended..."), summarizing what was discussed for this agenda item.',
-  '- "decision": the decision, recommendation, or stated outcome, in one sentence.',
+  '- "decision": include ONLY a decision explicitly approved, agreed, confirmed, finalized, or resolved in the passage. A suggestion, proposal, recommendation, request, or plan under discussion is NOT a decision; keep it in discussion and return "Not defined" for decision unless acceptance is explicit.',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
   "- Discuss ONLY the named agenda item. Ignore other subjects that happen to appear in the passage.",
   "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic.",
@@ -109,6 +109,20 @@ function boundedPassage(cues: { text: string }[], budgetChars: number): string {
   const head = Math.ceil(available * 0.6);
   const tail = available - head;
   return full.slice(0, head).trimEnd() + marker + full.slice(-tail).trimStart();
+}
+
+function responsibilitySupported(name: string, passage: string): boolean {
+  if (name === NOT_DEFINED) return true;
+  const tokens = name.toLowerCase()
+    .replace(/\\b(drs?|mrs?|professor|prof)\\.?\\b/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3);
+  const lower = passage.toLowerCase();
+  // At least one distinctive part of the name and explicit ownership language
+  // must occur in this agenda's own evidence, not elsewhere in the meeting.
+  const namePresent = tokens.length > 0 && tokens.some((token) => lower.includes(token));
+  const assignmentPresent = /\\b(assigned|responsib(?:le|ility)|owner|will lead|will handle|will coordinate|will organise|will organize|will arrange|will take|to be handled by|take forward|look after)\\b/i.test(passage);
+  return namePresent && assignmentPresent;
 }
 
 function isServiceFailure(err: unknown): boolean {
@@ -289,7 +303,9 @@ export class LocalEngine implements ExtractionEngine {
           pointer: agenda[i],
           discussion: strField(obj.discussion),
           decision: strField(obj.decision),
-          responsibility: strField(obj.responsibility),
+          responsibility: responsibilitySupported(strField(obj.responsibility), passage)
+            ? strField(obj.responsibility)
+            : NOT_DEFINED,
           located: true,
           spanStartSec,
           spanEndSec,
