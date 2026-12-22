@@ -105,3 +105,17 @@ test("multi-passage retrieval returns no evidence for a genuinely unrelated agen
   ]);
   assert.deepEqual(retrieveTranscriptPassages(cues, "Zebra Migration Project"), []);
 });
+
+
+test("Other Agenda is retrieved only when an explicit closing marker exists", () => {
+  const cues = cuesOf([
+    "The placement update was completed.",
+    "Any other business before we close?",
+    "A faculty member raised one additional point about the timetable.",
+    "The meeting was adjourned.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Other Agenda");
+  assert.equal(passages.length, 1);
+  assert.match(cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" "), /Any other business/i);
+  assert.deepEqual(retrieveTranscriptPassages(cuesOf(["The placement update was completed."]), "Other Agenda"), []);
+});
