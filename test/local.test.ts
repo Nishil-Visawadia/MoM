@@ -189,7 +189,7 @@ test("per-item mode makes one call per agenda item, each with only that item's s
       ? itemObj({ discussion: "GDPI discussed.", decision: "Owners to be identified.", responsibility: "Dr. Arjun Ghatule" })
       : itemObj({ discussion: "Board meeting scheduled.", decision: "Meeting date fixed.", responsibility: "Vandana" }),
   );
-  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, maxTokensItem: 384, fetchImpl });
   const res = await engine.extract(T2, ["GDPI (APG)", "PGDM Advisory Board Meeting"]);
 
   assert.equal(calls.length, 2);
