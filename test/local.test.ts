@@ -259,9 +259,9 @@ test("per-item mode validates responsibility against the agenda passage", async 
   const { fetchImpl } = capturingCalls(() => itemObj({
     discussion: "The GDPI process was discussed.",
     decision: "Not defined",
-    responsibility: "Dr. Arjun Ghatule",
+    responsibility: "Professor Susan",
   }));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
   const res = await engine.extract(T, ["GDPI (APG)"]);
-  assert.equal(res[0].responsibility, NOT_DEFINED, "a name without assignment evidence is not an owner");
+  assert.equal(res[0].responsibility, NOT_DEFINED, "a name not present in this agenda passage is not an owner");
 });
