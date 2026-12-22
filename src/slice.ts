@@ -241,6 +241,7 @@ export function retrieveTranscriptPassages(
   cues: Cue[],
   title: string,
   opts: SliceOpts = {},
+  agendaTitles: string[] = [],
 ): RetrievedPassage[] {
   if (!cues.length) return [];
 
@@ -268,6 +269,15 @@ export function retrieveTranscriptPassages(
 
   const profile = retrievalProfile(title);
   if (!profile.primary.length) return [];
+  const otherProfiles = agendaTitles
+    .filter((agendaTitle) => agendaTitle !== title && !/^\\s*other\\s+agenda\\s*$/i.test(agendaTitle))
+    .map(retrievalProfile)
+    .filter((other) => other.primary.length > 0);
+  const isOtherAgendaAt = (start: number): boolean => {
+    if (!otherProfiles.length) return false;
+    const text = cues.slice(start, Math.min(cues.length, start + 3)).map((cue) => cue.text).join(" ");
+    return otherProfiles.some((other) => hasEnoughEvidence(other, scoreWindow(text, other)));
+  };
   const windowSize = Math.min(cues.length, Math.max(3, opts.window ?? 3));
   const maxPassages = Math.max(1, Math.min(6, opts.maxPassages ?? 4));
   const candidates: RetrievedPassage[] = [];
@@ -312,10 +322,19 @@ export function retrieveTranscriptPassages(
       }
       const first = hitCues.length ? hitCues[0] : item.start;
       const last = hitCues.length ? hitCues[hitCues.length - 1] : item.end - 1;
+      // Carry enough neighbouring cues to preserve dates, quantities and action
+      // details, but stop before a clearly matched different agenda item begins.
+      let end = Math.min(cues.length, last + 6);
+      for (let next = last + 1; next < end; next++) {
+        if (isOtherAgendaAt(next)) {
+          end = next;
+          break;
+        }
+      }
       return {
         ...item,
         start: Math.max(0, first - 1),
-        end: Math.min(cues.length, last + 3),
+        end: Math.max(first + 1, end),
       };
     })
     .sort((a, b) => a.start - b.start);
