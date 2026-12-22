@@ -79,7 +79,7 @@ test("multi-passage retrieval finds the same agenda topic in separate parts of t
     "The next item concerns the language laboratory.",
     "The language lab will use digital tools for communication practice.",
   ]);
-  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting");
+  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting", {}, ["Harvard Cost Study Meeting", "Language Lab"]);
   assert.ok(passages.length >= 2, "both non-contiguous discussions should be retrieved");
   const retrievedText = passages.map((p) => cues.slice(p.start, p.end).map((x) => x.text).join(" ")).join(" ");
   assert.match(retrievedText, /introduced for review/i);
