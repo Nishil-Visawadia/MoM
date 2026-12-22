@@ -328,7 +328,7 @@ export function retrieveTranscriptPassages(
       const last = hitCues.length ? hitCues[hitCues.length - 1] : item.end - 1;
       // Carry enough neighbouring cues to preserve dates, quantities and action
       // details, but stop before a clearly matched different agenda item begins.
-      let end = Math.min(cues.length, last + 13);
+      let end = Math.min(cues.length, last + 21);
       for (let next = last + 1; next < end; next++) {
         if (isOtherAgendaAt(next)) {
           end = next;
