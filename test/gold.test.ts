@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseGoldDoc, findDoc } from "../eval/gold.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
-test("integration: parse the Jan 2026 gold minutes into 5 sections with a real owner", () => {
+test("integration: parse the Jan 2026 gold minutes into 5 sections with a real owner", { skip: !existsSync(join(root, "2026-01-07")) }, () => {
   const doc = readFileSync(findDoc(join(root, "2026-01-07")), "utf8");
   const sections = parseGoldDoc(doc);
   assert.equal(sections.length, 5);
