@@ -121,7 +121,7 @@ function responsibilitySupported(name: string, passage: string): boolean {
   // At least one distinctive part of the name and explicit ownership language
   // must occur in this agenda's own evidence, not elsewhere in the meeting.
   const namePresent = tokens.length > 0 && tokens.some((token) => lower.includes(token));
-  const assignmentPresent = /\b(assigned|responsib(?:le|ility)|owner|will lead|will handle|will coordinate|will organise|will organize|will arrange|will take|to be handled by|take forward|look after)\b/i.test(passage);
+  const assignmentPresent = /\b(responsibility|responsible|assigned|owner)\b|\bwill\s+(?:lead|handle|coordinate|organise|organize|arrange|take|send|prepare|manage|conduct)\b|\bto be handled by\b|\btake forward\b|\blook after\b/i.test(passage);
   return namePresent && assignmentPresent;
 }
 
