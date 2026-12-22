@@ -287,8 +287,8 @@ test("per-item mode combines separate relevant transcript excerpts without sendi
     responsibility: "Not defined",
   }));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  const result = await engine.extract(transcript, ["Harvard Cost Study Meeting"]);
-  assert.equal(calls.length, 1);
+  const result = await engine.extract(transcript, ["Harvard Cost Study Meeting", "Language Lab"]);
+  assert.equal(calls.length, 2);
   const prompt = (calls[0].body.messages as { content: string }[])[1].content;
   assert.match(prompt, /introduced for review/i);
   assert.match(prompt, /revised costing assumptions/i);
