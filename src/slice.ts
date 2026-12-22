@@ -170,7 +170,7 @@ export function retrieveTranscriptPassages(
   if (!cues.length) return [];
   const terms = retrievalTerms(title);
   if (!terms.length) return [];
-  const windowSize = Math.min(cues.length, Math.max(4, (opts.window ?? 3) * 2));
+  const windowSize = Math.min(cues.length, Math.max(3, opts.window ?? 3));
   const maxPassages = Math.max(1, Math.min(6, opts.maxPassages ?? 4));
   const candidates: RetrievedPassage[] = [];
 
