@@ -203,7 +203,7 @@ test("per-item mode makes one call per agenda item, each with only that item's s
   assert.ok(!user1.includes("GDPI process"), "item 1 must not see item 0's span");
 
   assert.equal(res.length, 2);
-  assert.equal(res[0].responsibility, "Dr. Arjun Ghatule");
+  assert.equal(res[0].responsibility, NOT_DEFINED, "do not borrow a responsibility from outside the GDPI passage");
   assert.equal(res[1].decision, "Meeting date fixed.");
   assert.equal(res[0].spanStartSec, 0);
   assert.equal(res[1].located, true);
@@ -212,23 +212,20 @@ test("per-item mode makes one call per agenda item, each with only that item's s
   assert.equal(calls[0].body.reasoning_effort, "none");
 });
 
-test("per-item mode falls back to a compacted transcript for a not-located item", async () => {
+test("per-item mode skips unmatched agenda items instead of sending the full transcript", async () => {
   const { calls, fetchImpl } = capturingCalls(() => itemObj({ discussion: "Not defined", decision: "Not defined", responsibility: "Not defined" }));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  // "Zebra committee" shares no keyword with the transcript → not located → full-text fallback
   const res = await engine.extract(T, ["Zebra committee"]);
-  assert.equal(calls.length, 1);
-  const user = (calls[0].body.messages as { content: string }[])[1].content;
-  assert.ok(user.includes("GDPI process"), "fallback prompt carries the transcript text");
-  assert.ok(user.includes("Arjun Ghatule"), "fallback prompt carries the transcript text");
-  assert.equal(res[0].located, true);
-  assert.equal(res[0].spanStartSec, undefined);
+  assert.equal(calls.length, 0, "unmatched agenda items must not trigger a full-transcript fallback");
+  assert.equal(res[0].located, false);
+  assert.equal(res[0].discussion, NOT_DEFINED);
+  assert.match(res[0].error ?? "", /No sufficiently relevant transcript passage/);
 });
 
 test("per-item mode: a single call failing degrades only that row", async () => {
   const { calls, fetchImpl } = capturingCalls((_b, i) => (i === 0 ? {} : itemObj({ discussion: "ok", decision: "Not defined", responsibility: "Not defined" })));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  const res = await engine.extract(T, ["A", "B"]);
+  const res = await engine.extract(T, ["GDPI (APG)", "Process owners"]);
   assert.ok(res[0].error, "failing item carries an error");
   assert.equal(res[1].discussion, "ok", "next item still processed");
   assert.equal(calls.length, 2);
@@ -239,6 +236,32 @@ test("per-item mode accepts a single-element array response", async () => {
     choices: [{ message: { content: JSON.stringify([{ discussion: "d", decision: "Not defined", responsibility: "Not defined" }]) } }],
   }));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  const res = await engine.extract(T, ["A"]);
+  const res = await engine.extract(T, ["GDPI (APG)"]);
   assert.equal(res[0].discussion, "d");
+});
+
+
+test("per-item mode stops issuing requests after the model service fails", async () => {
+  const { calls, fetchImpl } = capturingCalls(() => ({}));
+  const failingFetch = async (_url: string, init?: { body?: string }) => {
+    const body = JSON.parse(init?.body ?? "{}") as Record<string, unknown>;
+    calls.push({ body });
+    return { ok: false, status: 500, text: async () => "model process unavailable", json: async () => ({}) };
+  };
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl: failingFetch });
+  const res = await engine.extract(T, ["GDPI (APG)", "Second agenda", "Third agenda"]);
+  assert.equal(calls.length, 1, "do not hammer a model service that has failed");
+  assert.ok(res.every((item) => item.error));
+  assert.match(res[1].error ?? "", /not attempted/);
+});
+
+test("per-item mode validates responsibility against the agenda passage", async () => {
+  const { fetchImpl } = capturingCalls(() => itemObj({
+    discussion: "The GDPI process was discussed.",
+    decision: "Not defined",
+    responsibility: "Professor Susan",
+  }));
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const res = await engine.extract(T, ["GDPI (APG)"]);
+  assert.equal(res[0].responsibility, NOT_DEFINED, "a name not present in this agenda passage is not an owner");
 });

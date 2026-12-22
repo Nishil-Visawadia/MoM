@@ -12,7 +12,6 @@ test("keywordsFor keeps distinctive tokens, drops stopwords", () => {
   assert.deepEqual(keywordsFor("Attendance of Faculties during year end"), [
     "attendance",
     "faculties",
-    "year",
     "end",
   ]);
 });
@@ -51,4 +50,17 @@ test("sliceTranscript marks an absent agenda as not found", () => {
   const spans = sliceTranscript(cues, ["Zebra Migration Project"]);
   assert.equal(spans[0].found, false);
   assert.ok(spans[0].peakScore < 0.3);
+});
+
+
+test("sliceTranscript locates long ERP agenda titles without requiring 40 percent of date/code tokens", () => {
+  const cues = cuesOf([
+    "The certificate distribution ceremony for the PGPTM students was discussed.",
+    "The date and venue will be confirmed by the programme team.",
+    "The AI literacy survey is a separate agenda item.",
+  ]);
+  const spans = sliceTranscript(cues, [
+    "Certificate Distribution Ceremony at Shirdi- (PGPTM)- Batch II (24/11/2026) RA",
+  ], { minFound: 0.4, window: 3 });
+  assert.equal(spans[0].found, true);
 });

@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseAgendaDoc, loadAgenda } from "../src/agenda.ts";
@@ -18,11 +19,11 @@ test("parseAgendaDoc handles multi-line titles and nested spans", () => {
   ]);
 });
 
-test("loadAgenda prefers agenda.json when present (2026-01-07)", () => {
+test("loadAgenda prefers agenda.json when present (2026-01-07)", { skip: !existsSync(join(root, "2026-01-07")) }, () => {
   assert.ok(loadAgenda(join(root, "2026-01-07")).includes("GDPI (APG)"));
 });
 
-test("loadAgenda falls back to the ERP CSV when no agenda.json/.doc (2026-11-26)", () => {
+test("loadAgenda falls back to the ERP CSV when no agenda.json/.doc (2026-11-26)", { skip: !existsSync(join(root, "2026-11-26")) }, () => {
   const agenda = loadAgenda(join(root, "2026-11-26"));
   assert.equal(agenda.length, 22);
   assert.ok(agenda.includes("Faculty Accolades"));
@@ -33,7 +34,7 @@ test("loadAgenda falls back to the ERP CSV when no agenda.json/.doc (2026-11-26)
 });
 
 
-test("loadAgenda falls back to the Agenda .doc when no agenda.json (2026-03-10)", () => {
+test("loadAgenda falls back to the Agenda .doc when no agenda.json (2026-03-10)", { skip: !existsSync(join(root, "2026-03-10")) }, () => {
   const agenda = loadAgenda(join(root, "2026-03-10"));
   assert.ok(agenda.length >= 7, `expected >=7 agenda points, got ${agenda.length}`);
   assert.ok(agenda.includes("Faculty Accolades"));

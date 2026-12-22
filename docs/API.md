@@ -86,7 +86,7 @@ Body limit: **50 MB** (a full meeting transcript is well under 1 MB).
   "meetingId": "MTG-2026-11-26",
   "meetingDate": "2026-11-26",
   "engine": "local",
-  "model": "qwen2.5:7b-instruct",
+  "model": "qwen3:8b",
   "generatedAt": "2026-12-02T09:30:00.123Z",
   "processingTimeMs": 408612,
   "summary": { "total": 22, "withDiscussion": 22, "withDecision": 13, "withResponsibility": 3 },
@@ -190,18 +190,25 @@ for (const row of body.agenda) {
 
 ## 6. Timing & retries
 
-- **Expect ~3–6 minutes** for a typical (10–20 item) meeting on the production host —
-  processing is one short model call per agenda item. Keep the client's request timeout at
-  **at least 10 minutes** anyway: long meetings and a cold model load are proportionally
-  longer. Browsers wait by default; most HTTP clients do not — this is the number one
-  integration mistake.
-- The server streams internally but writes the response only when extraction finishes —
-  a long silence before the response is **normal**, not a hang.
-- Generation runs at **temperature 0**: the same payload produces the same result, so the
-  call is idempotent. On `503`, `500`, or a client timeout, **retry with the same payload**
-  (a small backoff helps). If you reuse the same `X-Request-Id` for a retry, you can tell
-  the original attempt and the retry apart in the server log.
-- Aborting the request stops the server-side processing promptly.
+- This is a CPU-only local-model workload. Processing time depends on transcript size,
+  model, context length, and the number of agenda items. Benchmark on your actual meeting
+  data; do not assume a fixed 3–6 minute service level.
+- The local engine processes one agenda item at a time. It sends only a bounded,
+  relevant transcript passage (up to the configured `maxPassageChars`) and skips an item
+  when no relevant passage can be located. It does not fall back to sending the entire
+  meeting for every unmatched agenda item.
+- For a 16 GB CPU-only host, use the documented 8K context / one parallel request profile
+  in [LOCAL-OLLAMA.md](LOCAL-OLLAMA.md). A 32K context can exhaust RAM through model and
+  KV-cache allocations; monitor `journalctl -u ollama` for OOM kills.
+- The server streams from the model internally but writes the HTTP response only when
+  extraction finishes — a long silence before the response is normal. Keep the client
+  timeout above the longest measured meeting duration.
+- Temperature 0 reduces variation but does not make a request idempotent: retries can
+  produce different output, and the API does not persist completed jobs or deduplicate
+  repeated requests. Reuse `X-Request-Id` for log correlation, not as an idempotency key.
+- If the client disconnects before the response completes, the server aborts the in-flight
+  extraction. A model service failure stops further agenda requests rather than repeatedly
+  hitting an unavailable or restarting Ollama process.
 
 ## 7. Operations endpoints (not for the ERP flow)
 

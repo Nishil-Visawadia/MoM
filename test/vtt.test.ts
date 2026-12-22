@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { parseVtt, parseTranscript, parseTimestamp, formatTs } from "../src/vtt.ts";
@@ -61,7 +61,7 @@ test("parseVtt tolerates missing cue numbers", () => {
   assert.equal(cues[0].text, "hi there");
 });
 
-test("integration: real Jan 2026 transcript parses to a long, well-shaped transcript", () => {
+test("integration: real Jan 2026 transcript parses to a long, well-shaped transcript", { skip: !existsSync(join(root, "2026-01-07", "GMT20260107-095758_Recording.transcript.vtt")) }, () => {
   const file = join(
     root,
     "2026-01-07",

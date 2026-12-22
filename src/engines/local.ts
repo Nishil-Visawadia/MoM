@@ -3,9 +3,9 @@
 //   whole-meeting (default): one call with the full transcript + ordered agenda list,
 //     response a JSON array with one {pointer, discussion, decision, responsibility} per item.
 //   per-item (perItem: true): one call per agenda item over its transcript span
-//     (sliceTranscript), response a single JSON object. Short prompts keep small models
-//     (4-8B on CPU) fast and reliable — the production-recommended mode. An item the slicer
-//     cannot locate falls back to a compacted (stride-downsampled) full transcript.
+//     (sliceTranscript), response a single JSON object. Short, bounded prompts keep small
+//     models (4-8B on CPU) stable. Unmatched items are marked not-found rather than being
+//     sent the full transcript, preventing cross-topic contamination and OOM pressure.
 // reasoning_effort: "none" is always sent: on Ollama it maps to think:false, so a thinking
 // model (qwen3) cannot spend minutes on a hidden reasoning trace; non-thinking models ignore it.
 import type { AgendaResult, ExtractionEngine, Transcript } from "../types.ts";
@@ -14,11 +14,11 @@ import { sliceTranscript, type SliceOpts } from "../slice.ts";
 import { NOT_DEFINED } from "../postprocess.ts";
 
 export interface LocalOpts {
-  /** e.g. http://192.168.1.16:11434/v1 */
+  /** e.g. http://127.0.0.1:11434/v1 */
   endpoint: string;
-  /** e.g. qwen2.5:7b-instruct */
+  /** e.g. qwen3.5:4b */
   model: string;
-  /** optional bearer token — sent as Authorization to the model server (e.g. OLLAMA_API_KEY) */
+  /** optional bearer token for a separately configured authenticated model proxy */
   apiKey?: string;
   temperature?: number;
   /** completion budget, whole-meeting mode (default 8192) */
@@ -31,6 +31,8 @@ export interface LocalOpts {
   perItem?: boolean;
   /** span-locating tuning for per-item mode (reuses the extractive slicer) */
   slice?: SliceOpts;
+  /** hard character budget for each agenda passage (default 9000) */
+  maxPassageChars?: number;
   /** dependency injection for tests */
   fetchImpl?: (input: string, init?: unknown) => Promise<unknown>;
 }
@@ -43,7 +45,7 @@ const SYSTEM = [
   "Rules:",
   "- Use only the transcript; do not invent names, decisions, or details that are not stated.",
   '- "discussion": a 1-3 sentence summary of what was discussed for that agenda item.',
-  '- "decision": any decision, recommendation, or outcome that was stated; otherwise the string "Not defined".',
+  '- "decision": only an outcome explicitly approved, agreed, confirmed, finalized, or resolved; a proposal or recommendation alone is not a decision.',
   '- "responsibility": the single person explicitly named as the owner (e.g. "Responsibility is given to X", "assigned to X", "X will handle this"). If several people are mentioned doing different sub-tasks, return only the one named as the overall owner. If no single owner is named, "Not defined". Never return a list of several people or a task description here.',
   '- If an agenda item is not discussed in the transcript, set discussion, decision, and responsibility all to "Not defined".',
   '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
@@ -60,9 +62,11 @@ const SYSTEM_ITEM = [
   "Rules:",
   "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
   '- "discussion": 1-2 sentences, formal third-person passive ("...was discussed", "It was recommended..."), summarizing what was discussed for this agenda item.',
-  '- "decision": the decision, recommendation, or stated outcome, in one sentence.',
+  '- "decision": include ONLY a decision explicitly approved, agreed, confirmed, finalized, or resolved in the passage. A suggestion, proposal, recommendation, request, or plan under discussion is NOT a decision; keep it in discussion and return "Not defined" for decision unless acceptance is explicit.',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
-  '- If the item was not discussed in the passage, set all three fields to "Not defined".',
+  "- Discuss ONLY the named agenda item. Ignore other subjects that happen to appear in the passage.",
+  "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic.",
+  '- If the passage does not clearly discuss this agenda item, set all three fields to "Not defined".',
   '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
   "",
   "Examples —",
@@ -83,15 +87,6 @@ function userPromptItem(pointer: string, passage: string): string {
   return `AGENDA ITEM: ${pointer}\n\nTRANSCRIPT PASSAGE:\n${passage}`;
 }
 
-/** Compact a full transcript into roughly `budgetChars`: keep every n-th cue in order.
- *  Used for the not-located fallback in per-item mode, so the prompt fits an 8k context. */
-function compactTranscript(cues: { text: string }[], budgetChars: number): string {
-  const full = cues.map((c) => c.text);
-  const total = full.reduce((a, t) => a + t.length, 0) + full.length; // +1 per \n
-  const stride = Math.max(1, Math.ceil(total / budgetChars));
-  return full.filter((_, i) => i % stride === 0).join("\n");
-}
-
 function normPtr(p: string): string {
   return p.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -100,8 +95,39 @@ function strField(v: unknown): string {
   return typeof v === "string" && v.trim() ? v.trim() : NOT_DEFINED;
 }
 
-function nd(pointer: string, error: string): AgendaResult {
-  return { pointer, discussion: NOT_DEFINED, decision: NOT_DEFINED, responsibility: NOT_DEFINED, located: true, error };
+function nd(pointer: string, error: string, located = true): AgendaResult {
+  return { pointer, discussion: NOT_DEFINED, decision: NOT_DEFINED, responsibility: NOT_DEFINED, located, error };
+}
+
+/** Keep a passage bounded. Long spans retain their beginning and ending with an explicit gap marker. */
+function boundedPassage(cues: { text: string }[], budgetChars: number): string {
+  const lines = cues.map((c) => c.text.trim()).filter(Boolean);
+  const full = lines.join("\n");
+  if (full.length <= budgetChars) return full;
+  const marker = "\n[...middle of this agenda discussion omitted to fit the context limit...]\n";
+  const available = Math.max(200, budgetChars - marker.length);
+  const head = Math.ceil(available * 0.6);
+  const tail = available - head;
+  return full.slice(0, head).trimEnd() + marker + full.slice(-tail).trimStart();
+}
+
+function responsibilitySupported(name: string, passage: string): boolean {
+  if (name === NOT_DEFINED) return true;
+  const tokens = name.toLowerCase()
+    .replace(/\b(drs?|mrs?|professor|prof)\.?\b/g, "")
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3);
+  const lower = passage.toLowerCase();
+  // At least one distinctive part of the name and explicit ownership language
+  // must occur in this agenda's own evidence, not elsewhere in the meeting.
+  const namePresent = tokens.length > 0 && tokens.some((token) => lower.includes(token));
+  const assignmentPresent = /\b(responsibility|responsible|assigned|owner)\b|\bwill\s+(?:lead|handle|coordinate|organise|organize|arrange|take|send|prepare|manage|conduct)\b|\bto be handled by\b|\btake forward\b|\blook after\b/i.test(passage);
+  return namePresent && assignmentPresent;
+}
+
+function isServiceFailure(err: unknown): boolean {
+  const message = msg(err).toLowerCase();
+  return /http 5\d\d|fetch failed|econnrefused|econnreset|networkerror|timed? ?out|aborted|socket hang up/.test(message);
 }
 
 function parseArray(content: string, pointers: string[]): AgendaResult[] {
@@ -223,22 +249,52 @@ export class LocalEngine implements ExtractionEngine {
     }
   }
 
-  /** Per-item mode: sequential calls (a CPU Ollama runs one at a time anyway), one per
-   *  agenda item over its located span; a not-located item gets a compacted full transcript. */
+  /** Per-item mode: sequential calls over bounded agenda-specific spans. Unmatched items
+   *  are skipped rather than sent the full transcript, to avoid cross-topic contamination. */
   private async extractPerItem(
     transcript: Transcript,
     agenda: string[],
     signal?: AbortSignal,
   ): Promise<AgendaResult[]> {
     const spans = sliceTranscript(transcript.cues, agenda, this.opts.slice);
-    const fallback = compactTranscript(transcript.cues, 24000);
     const maxTokens = this.opts.maxTokensItem ?? 512;
+    const maxPassageChars = Math.max(1000, this.opts.maxPassageChars ?? 9000);
     const out: AgendaResult[] = [];
     for (let i = 0; i < agenda.length; i++) {
       const span = spans[i];
-      const passage = span.found ? toTranscriptText(transcript.cues.slice(span.start, span.end)) : fallback;
-      const spanStartSec = span.found ? transcript.cues[span.start]?.start : undefined;
-      const spanEndSec = span.found ? transcript.cues[Math.max(span.start, span.end - 1)]?.end : undefined;
+
+      // Never send the entire meeting as a fallback. That caused cross-topic
+      // contamination and repeated large prompt-cache allocations on CPU hosts.
+      if (!span?.found) {
+        out.push(nd(
+          agenda[i],
+          "No sufficiently relevant transcript passage was found; skipped to avoid inventing or borrowing details from another agenda item.",
+          false,
+        ));
+        continue;
+      }
+
+      // Preserve the slicer's agenda boundary, but cap unusually broad spans.
+      // This prevents adjacent agenda items from leaking into one another.
+      let start = span.start;
+      let end = span.end;
+      if (end - start > 25) {
+        start = Math.max(start, span.peakCue - 8);
+        end = Math.min(end, span.peakCue + 17);
+      }
+      if (end <= start) {
+        start = Math.max(0, span.peakCue - 2);
+        end = Math.min(transcript.cues.length, span.peakCue + 3);
+      }
+      const selected = transcript.cues.slice(start, end);
+      const passage = boundedPassage(selected, maxPassageChars);
+      if (!passage.trim()) {
+        out.push(nd(agenda[i], "The located transcript passage was empty.", false));
+        continue;
+      }
+
+      const spanStartSec = selected[0]?.start;
+      const spanEndSec = selected[selected.length - 1]?.end;
       try {
         const content = await this.chat(SYSTEM_ITEM, userPromptItem(agenda[i], passage), maxTokens, signal);
         const obj = parseObject(content);
@@ -250,13 +306,24 @@ export class LocalEngine implements ExtractionEngine {
           pointer: agenda[i],
           discussion: strField(obj.discussion),
           decision: strField(obj.decision),
-          responsibility: strField(obj.responsibility),
+          responsibility: responsibilitySupported(strField(obj.responsibility), passage)
+            ? strField(obj.responsibility)
+            : NOT_DEFINED,
           located: true,
           spanStartSec,
           spanEndSec,
         });
       } catch (err) {
-        out.push(nd(agenda[i], `request failed: ${msg(err)}`));
+        const error = `request failed: ${msg(err)}`;
+        out.push(nd(agenda[i], error));
+        // A dead/restarting model (especially after OOM) will fail every later
+        // request too. Stop immediately instead of hammering it 10+ more times.
+        if (isServiceFailure(err)) {
+          for (let j = i + 1; j < agenda.length; j++) {
+            out.push(nd(agenda[j], `not attempted because the model service failed: ${msg(err)}`));
+          }
+          break;
+        }
       }
     }
     return out;
@@ -274,8 +341,8 @@ export class LocalEngine implements ExtractionEngine {
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort);
     try {
-      // Bearer auth for the model server: only sent when configured (Ollama
-      // enforces OLLAMA_API_KEY once set; other servers accept it optionally).
+      // Bearer auth is for a separately configured authenticated proxy. Standard
+      // Ollama does not provide native API-key authentication.
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (this.opts.apiKey) headers["Authorization"] = `Bearer ${this.opts.apiKey}`;
       const res = (await doFetch(url, {
