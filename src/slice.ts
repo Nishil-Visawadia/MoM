@@ -219,6 +219,9 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
   if (profile.primary.includes("convocation")) return primaryHits >= 1 && aliasHits >= 1;
   if (profile.primary.includes("industry")) return primaryHits >= 1 && (aliasHits >= 1 || primaryHits >= 2);
   if (profile.primary.includes("accolades")) return primaryHits >= 2;
+  if (profile.primary.includes("alumni") && profile.owners.includes("priya")) {
+    return primaryHits >= 1 && ownerHits >= 1;
+  }
   if (profile.primary.includes("sensitization")) {
     return ownerHits >= 1 && (primaryHits >= 1 || aliasHits >= 1);
   }
@@ -272,7 +275,9 @@ export function retrieveTranscriptPassages(
     .filter((agendaTitle) => agendaTitle !== title && !/^\s*other\s+agenda\s*$/i.test(agendaTitle))
     .map(retrievalProfile)
     .filter((other) => other.primary.length > 0);
+  const transitionCue = /\\b(other than that|next item|next, one more|another item|another thing|quickly close|let's quickly close|let us quickly close|that brings me to|moving on to the next|let's move to the next)\\b/i;
   const isOtherAgendaAt = (start: number): boolean => {
+    if (transitionCue.test(cues[start]?.text ?? "")) return true;
     if (!otherProfiles.length) return false;
     const text = cues.slice(start, Math.min(cues.length, start + 3)).map((cue) => cue.text).join(" ");
     return otherProfiles.some((other) => hasEnoughEvidence(other, scoreWindow(text, other)));
@@ -323,7 +328,7 @@ export function retrieveTranscriptPassages(
       const last = hitCues.length ? hitCues[hitCues.length - 1] : item.end - 1;
       // Carry enough neighbouring cues to preserve dates, quantities and action
       // details, but stop before a clearly matched different agenda item begins.
-      let end = Math.min(cues.length, last + 6);
+      let end = Math.min(cues.length, last + 13);
       for (let next = last + 1; next < end; next++) {
         if (isOtherAgendaAt(next)) {
           end = next;
