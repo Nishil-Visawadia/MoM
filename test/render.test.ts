@@ -44,7 +44,7 @@ test("renderMinutesDoc preserves separate discussion bullets as HTML line breaks
     ...M,
     agenda: [{
       pointer: "AI Literacy",
-      discussion: "- Training for non-teaching staff.\\n- Teaching staff session on 14 December.",
+      discussion: "- Training for non-teaching staff.\n- Teaching staff session on 14 December.",
       decision: "Not defined",
       responsibility: "Not defined",
     }],
