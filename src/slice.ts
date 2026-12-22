@@ -198,7 +198,29 @@ export function retrieveTranscriptPassages(
     if (selected.length >= maxPassages) break;
   }
 
-  return selected.sort((a, b) => a.start - b.start);
+  // Add a little surrounding context after ranking, then merge excerpts that are
+  // part of the same continuous discussion. This gives the model complete sentences
+  // without turning one topic into a transcript-wide fallback.
+  const context = Math.max(1, Math.min(3, opts.window ?? 3));
+  const expanded = selected
+    .map((item) => ({
+      ...item,
+      start: Math.max(0, item.start - context),
+      end: Math.min(cues.length, item.end + context),
+    }))
+    .sort((a, b) => a.start - b.start);
+  const merged: RetrievedPassage[] = [];
+  for (const item of expanded) {
+    const previous = merged[merged.length - 1];
+    if (previous && item.start <= previous.end + 2) {
+      previous.end = Math.max(previous.end, item.end);
+      previous.score = Math.max(previous.score, item.score);
+      previous.matchedTerms = [...new Set([...previous.matchedTerms, ...item.matchedTerms])];
+    } else {
+      merged.push({ ...item });
+    }
+  }
+  return merged;
 }
 
 export function sliceTranscript(cues: Cue[], titles: string[], opts: SliceOpts = {}): Span[] {
