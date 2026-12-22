@@ -268,7 +268,7 @@ export class LocalEngine implements ExtractionEngine {
       if (!passages.length) {
         out.push(nd(
           agenda[i],
-          "No relevant transcript evidence was found after searching the full transcript; no model call was made.",
+          "No sufficiently relevant transcript passage was found after searching the full transcript; no model call was made.",
           false,
         ));
         continue;
