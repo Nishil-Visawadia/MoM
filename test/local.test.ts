@@ -296,3 +296,27 @@ test("per-item mode combines separate relevant transcript excerpts without sendi
   assert.equal(result[0].located, true);
   assert.equal(result[0].discussion.toLowerCase().includes("revised costing"), true);
 });
+
+
+test("accepts explicit taking-charge language for a named action owner", async () => {
+  const transcript: Transcript = {
+    cues: [
+      { index: 1, start: 0, end: 8, text: "The language lab was discussed." },
+      { index: 2, start: 8, end: 16, text: "Dr Shamali and Clinton are taking charge of setting it up." },
+      { index: 3, start: 16, end: 24, text: "The equipment list will be prepared next week." },
+    ],
+    durationSec: 24,
+  };
+  const engine = new LocalEngine({
+    endpoint: "http://x/v1",
+    model: "m",
+    perItem: true,
+    fetchImpl: fakeFetch(itemObj({
+      discussion: "The language lab setup was discussed.",
+      decision: "Not defined",
+      responsibility: "Shamali",
+    })),
+  });
+  const result = await engine.extract(transcript, ["Language Lab (Shamali, Clinton)"]);
+  assert.equal(result[0].responsibility, "Shamali");
+});
