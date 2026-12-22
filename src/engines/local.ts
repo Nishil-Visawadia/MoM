@@ -274,16 +274,12 @@ export class LocalEngine implements ExtractionEngine {
         continue;
       }
 
-      // Duplicate/near-identical agenda peaks can produce an empty Voronoi span.
-      // In that case, take a small local window around this item's actual peak.
-      let selected = transcript.cues.slice(span.start, span.end);
-      if (!selected.length) {
-        const radius = Math.max(2, Math.floor((this.opts.slice?.window ?? 5) / 2));
-        selected = transcript.cues.slice(
-          Math.max(0, span.peakCue - radius),
-          Math.min(transcript.cues.length, span.peakCue + radius + 1),
-        );
-      }
+      // Keep a fixed local neighbourhood around the best keyword match.
+      // Midpoint spans can be huge or overlap when agenda peaks are duplicated.
+      const selected = transcript.cues.slice(
+        Math.max(0, span.peakCue - 8),
+        Math.min(transcript.cues.length, span.peakCue + 17),
+      );
       const passage = boundedPassage(selected, maxPassageChars);
       if (!passage.trim()) {
         out.push(nd(agenda[i], "The located transcript passage was empty.", false));
