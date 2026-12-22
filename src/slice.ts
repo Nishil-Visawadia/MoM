@@ -275,7 +275,7 @@ export function retrieveTranscriptPassages(
     .filter((agendaTitle) => agendaTitle !== title && !/^\s*other\s+agenda\s*$/i.test(agendaTitle))
     .map(retrievalProfile)
     .filter((other) => other.primary.length > 0);
-  const transitionCue = /\\b(other than that|next item|next, one more|another item|another thing|quickly close|let's quickly close|let us quickly close|that brings me to|moving on to the next|let's move to the next)\\b/i;
+  const transitionCue = /\b(other than that|next item|next, one more|another item|another thing|quickly close|let's quickly close|let us quickly close|that brings me to|moving on to the next|let's move to the next)\b/i;
   const isOtherAgendaAt = (start: number): boolean => {
     if (transitionCue.test(cues[start]?.text ?? "")) return true;
     if (!otherProfiles.length) return false;
