@@ -14,11 +14,11 @@ import { sliceTranscript, type SliceOpts } from "../slice.ts";
 import { NOT_DEFINED } from "../postprocess.ts";
 
 export interface LocalOpts {
-  /** e.g. http://192.168.1.16:11434/v1 */
+  /** e.g. http://127.0.0.1:11434/v1 */
   endpoint: string;
-  /** e.g. qwen2.5:7b-instruct */
+  /** e.g. qwen3.5:4b */
   model: string;
-  /** optional bearer token — sent as Authorization to the model server (e.g. OLLAMA_API_KEY) */
+  /** optional bearer token for a separately configured authenticated model proxy */
   apiKey?: string;
   temperature?: number;
   /** completion budget, whole-meeting mode (default 8192) */
@@ -31,6 +31,8 @@ export interface LocalOpts {
   perItem?: boolean;
   /** span-locating tuning for per-item mode (reuses the extractive slicer) */
   slice?: SliceOpts;
+  /** hard character budget for each agenda passage (default 9000) */
+  maxPassageChars?: number;
   /** dependency injection for tests */
   fetchImpl?: (input: string, init?: unknown) => Promise<unknown>;
 }
@@ -62,7 +64,9 @@ const SYSTEM_ITEM = [
   '- "discussion": 1-2 sentences, formal third-person passive ("...was discussed", "It was recommended..."), summarizing what was discussed for this agenda item.',
   '- "decision": the decision, recommendation, or stated outcome, in one sentence.',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
-  '- If the item was not discussed in the passage, set all three fields to "Not defined".',
+  "- Discuss ONLY the named agenda item. Ignore other subjects that happen to appear in the passage.",
+  "- Do not write generic meeting-wide summaries or borrow decisions/owners from another topic.",
+  '- If the passage does not clearly discuss this agenda item, set all three fields to "Not defined".',
   '- The only placeholder is the exact string "Not defined". Never write "undefined", "null", "N/A", "-", or an empty string.',
   "",
   "Examples —",
@@ -83,15 +87,6 @@ function userPromptItem(pointer: string, passage: string): string {
   return `AGENDA ITEM: ${pointer}\n\nTRANSCRIPT PASSAGE:\n${passage}`;
 }
 
-/** Compact a full transcript into roughly `budgetChars`: keep every n-th cue in order.
- *  Used for the not-located fallback in per-item mode, so the prompt fits an 8k context. */
-function compactTranscript(cues: { text: string }[], budgetChars: number): string {
-  const full = cues.map((c) => c.text);
-  const total = full.reduce((a, t) => a + t.length, 0) + full.length; // +1 per \n
-  const stride = Math.max(1, Math.ceil(total / budgetChars));
-  return full.filter((_, i) => i % stride === 0).join("\n");
-}
-
 function normPtr(p: string): string {
   return p.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -100,8 +95,25 @@ function strField(v: unknown): string {
   return typeof v === "string" && v.trim() ? v.trim() : NOT_DEFINED;
 }
 
-function nd(pointer: string, error: string): AgendaResult {
-  return { pointer, discussion: NOT_DEFINED, decision: NOT_DEFINED, responsibility: NOT_DEFINED, located: true, error };
+function nd(pointer: string, error: string, located = true): AgendaResult {
+  return { pointer, discussion: NOT_DEFINED, decision: NOT_DEFINED, responsibility: NOT_DEFINED, located, error };
+}
+
+/** Keep a passage bounded. Long spans retain their beginning and ending with an explicit gap marker. */
+function boundedPassage(cues: { text: string }[], budgetChars: number): string {
+  const lines = cues.map((c) => c.text.trim()).filter(Boolean);
+  const full = lines.join("\\n");
+  if (full.length <= budgetChars) return full;
+  const marker = "\\n[...middle of this agenda discussion omitted to fit the context limit...]\\n";
+  const available = Math.max(200, budgetChars - marker.length);
+  const head = Math.ceil(available * 0.6);
+  const tail = available - head;
+  return full.slice(0, head).trimEnd() + marker + full.slice(-tail).trimStart();
+}
+
+function isServiceFailure(err: unknown): boolean {
+  const message = msg(err).toLowerCase();
+  return /http 5\\d\\d|fetch failed|econnrefused|econnreset|networkerror|timed? ?out|aborted|socket hang up/.test(message);
 }
 
 function parseArray(content: string, pointers: string[]): AgendaResult[] {
@@ -231,14 +243,41 @@ export class LocalEngine implements ExtractionEngine {
     signal?: AbortSignal,
   ): Promise<AgendaResult[]> {
     const spans = sliceTranscript(transcript.cues, agenda, this.opts.slice);
-    const fallback = compactTranscript(transcript.cues, 24000);
     const maxTokens = this.opts.maxTokensItem ?? 512;
+    const maxPassageChars = Math.max(1000, this.opts.maxPassageChars ?? 9000);
     const out: AgendaResult[] = [];
     for (let i = 0; i < agenda.length; i++) {
       const span = spans[i];
-      const passage = span.found ? toTranscriptText(transcript.cues.slice(span.start, span.end)) : fallback;
-      const spanStartSec = span.found ? transcript.cues[span.start]?.start : undefined;
-      const spanEndSec = span.found ? transcript.cues[Math.max(span.start, span.end - 1)]?.end : undefined;
+
+      // Never send the entire meeting as a fallback. That caused cross-topic
+      // contamination and repeated large prompt-cache allocations on CPU hosts.
+      if (!span?.found) {
+        out.push(nd(
+          agenda[i],
+          "No sufficiently relevant transcript passage was found; skipped to avoid inventing or borrowing details from another agenda item.",
+          false,
+        ));
+        continue;
+      }
+
+      // Duplicate/near-identical agenda peaks can produce an empty Voronoi span.
+      // In that case, take a small local window around this item's actual peak.
+      let selected = transcript.cues.slice(span.start, span.end);
+      if (!selected.length) {
+        const radius = Math.max(2, Math.floor((this.opts.slice?.window ?? 5) / 2));
+        selected = transcript.cues.slice(
+          Math.max(0, span.peakCue - radius),
+          Math.min(transcript.cues.length, span.peakCue + radius + 1),
+        );
+      }
+      const passage = boundedPassage(selected, maxPassageChars);
+      if (!passage.trim()) {
+        out.push(nd(agenda[i], "The located transcript passage was empty.", false));
+        continue;
+      }
+
+      const spanStartSec = selected[0]?.start;
+      const spanEndSec = selected[selected.length - 1]?.end;
       try {
         const content = await this.chat(SYSTEM_ITEM, userPromptItem(agenda[i], passage), maxTokens, signal);
         const obj = parseObject(content);
@@ -256,7 +295,16 @@ export class LocalEngine implements ExtractionEngine {
           spanEndSec,
         });
       } catch (err) {
-        out.push(nd(agenda[i], `request failed: ${msg(err)}`));
+        const error = `request failed: ${msg(err)}`;
+        out.push(nd(agenda[i], error));
+        // A dead/restarting model (especially after OOM) will fail every later
+        // request too. Stop immediately instead of hammering it 10+ more times.
+        if (isServiceFailure(err)) {
+          for (let j = i + 1; j < agenda.length; j++) {
+            out.push(nd(agenda[j], `not attempted because the model service failed: ${msg(err)}`));
+          }
+          break;
+        }
       }
     }
     return out;
@@ -274,8 +322,8 @@ export class LocalEngine implements ExtractionEngine {
     const onAbort = () => controller.abort();
     signal?.addEventListener("abort", onAbort);
     try {
-      // Bearer auth for the model server: only sent when configured (Ollama
-      // enforces OLLAMA_API_KEY once set; other servers accept it optionally).
+      // Bearer auth is for a separately configured authenticated proxy. Standard
+      // Ollama does not provide native API-key authentication.
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (this.opts.apiKey) headers["Authorization"] = `Bearer ${this.opts.apiKey}`;
       const res = (await doFetch(url, {
