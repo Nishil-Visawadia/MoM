@@ -196,7 +196,7 @@ carry the owner in a trailing `(Name)`; lifting it there is the grounded follow-
 | `engine` | `local` | `extractive` or `local` |
 | `inputDir` / `outputDir` | `.` / `out` | CLI meeting folders / JSON output |
 | `extractive.discussionMaxCues` | `4` | max cues in an extractive discussion |
-| `slice.threshold` / `.window` | `0.4` / `3` | span-locating tuning (extractive; also the local per-item spans) |
+| `slice.threshold` / `.window` | `0.4` / `3` | extractive span tuning; local LLM retrieval uses independent multi-passage evidence matching |
 | `local.endpoint` | — | base URL of the `/chat/completions` server |
 | `local.model` | — | model name the server expects |
 | `local.temperature` | `0` | sampling temperature |
@@ -230,7 +230,7 @@ src/minutes.ts  the minutes API contract, independent of HTTP: the v1 envelope +
                 sees agenda shapes)
 src/
   vtt.ts        parse WebVTT -> cues (timing, speaker, text)
-  slice.ts      map each agenda title -> transcript span (keyword peak + Voronoi carve)
+  slice.ts      extractive span mapping + independent multi-passage local-LLM retrieval
   engines/
     extractive  tier 1: frequency summary + decision markers + responsibility heuristics
     local       tier 2: local LLM via an OpenAI-compatible /chat/completions endpoint
