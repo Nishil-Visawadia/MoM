@@ -348,9 +348,11 @@ export function retrieveTranscriptPassages(
           break;
         }
       }
+      const previousCue = first > 0 ? first - 1 : first;
+      const start = previousCue !== first && isOtherAgendaAt(previousCue) ? first : previousCue;
       return {
         ...item,
-        start: Math.max(0, first - 1),
+        start,
         end: Math.max(first + 1, end),
       };
     })
