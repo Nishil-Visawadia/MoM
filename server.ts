@@ -377,16 +377,21 @@ export async function handler(req: IncomingMessage, res: ServerResponse, config:
       // If the client goes away, abort the in-flight LLM call so it doesn't keep
       // generating (and blocking the model) for the caller who is no longer listening.
       const ac = new AbortController();
-      const onClose = () => ac.abort();
-      req.on("close", onClose);
+      // IncomingMessage 'close' is tied to request-body/socket lifecycle and may
+      // already have fired by the time the body is parsed. The response 'close'
+      // event is the reliable signal that the client disconnected mid-response.
+      const onResponseClose = () => {
+        if (!res.writableEnded) ac.abort();
+      };
+      res.on("close", onResponseClose);
       try {
         const payload = await handleMinutesV1(body, config, ac.signal, requestId);
         engine = payload.engine;
         items = payload.agenda.length;
         llmMs = (payload as unknown as Record<symbol, number | undefined>)[LLM_MS];
-        sendJson(res, 200, payload);
+        if (!res.destroyed && !res.writableEnded) sendJson(res, 200, payload);
       } finally {
-        req.off("close", onClose);
+        res.off("close", onResponseClose);
       }
       return;
     }
