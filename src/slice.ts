@@ -131,6 +131,19 @@ function retrievalTerms(title: string): string[] {
   return [...expanded];
 }
 
+const WEAK_SHORT_TERMS = new Set([
+  "case", "team", "work", "year", "plan", "role", "view", "good", "need", "will",
+  "from", "more", "they", "also", "with", "that", "then", "than", "when", "what",
+  "have", "been", "were", "done", "make", "does", "will", "can", "into", "over",
+  "under", "one", "any", "all", "for", "new", "other", "item", "items",
+]);
+
+function isSubstantiveTerm(term: string): boolean {
+  // Keep short programme/acronym tokens such as GDPI, APG, PGPM and EBIZ,
+  // while preventing ordinary short words from becoming evidence on their own.
+  return term.length >= 5 || (term.length >= 3 && !WEAK_SHORT_TERMS.has(term));
+}
+
 function scoreWindow(text: string, terms: string[]): { score: number; matchedTerms: string[] } {
   const words = new Set(tokenize(text));
   const matchedTerms: string[] = [];
@@ -194,7 +207,7 @@ export function retrieveTranscriptPassages(
     const scored = scoreWindow(text, terms);
     // Require at least one substantive term. Generic/short words alone must not cause
     // a random passage to be attached to an agenda item.
-    const substantiveHit = scored.matchedTerms.some((term) => term.length >= 5);
+    const substantiveHit = scored.matchedTerms.some(isSubstantiveTerm);
     if (substantiveHit && scored.score >= 0.08) {
       candidates.push({ start, end, score: scored.score, matchedTerms: scored.matchedTerms });
     }
@@ -224,7 +237,7 @@ export function retrieveTranscriptPassages(
       const hitCues: number[] = [];
       for (let i = item.start; i < item.end; i++) {
         const cueScore = scoreWindow(cues[i].text, terms);
-        if (cueScore.matchedTerms.some((term) => term.length >= 5)) hitCues.push(i);
+        if (cueScore.matchedTerms.some(isSubstantiveTerm)) hitCues.push(i);
       }
       return {
         ...item,
