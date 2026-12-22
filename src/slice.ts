@@ -66,7 +66,6 @@ const TERM_ALIASES: Record<string, string[]> = {
   pgpm: ["pgdm"],
   ai: ["artificial intelligence"],
   literacy: ["awareness", "ai training", "digital literacy"],
-  case: ["case study", "case writing"],
   research: ["research work", "scholarly work"],
   round: ["roundtable", "round table"],
   table: ["roundtable", "round table"],
