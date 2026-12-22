@@ -119,3 +119,13 @@ test("Other Agenda is retrieved only when an explicit closing marker exists", ()
   assert.match(cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" "), /Any other business/i);
   assert.deepEqual(retrieveTranscriptPassages(cuesOf(["The placement update was completed."]), "Other Agenda"), []);
 });
+
+
+test("multi-passage retrieval accepts distinctive short programme acronyms", () => {
+  const cues = cuesOf([
+    "The GDPI process and external panel requirements were reviewed.",
+    "Panel owners will be identified before the next cycle.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "GDPI (APG)");
+  assert.ok(passages.length > 0, "GDPI must count as a distinctive agenda keyword");
+});
