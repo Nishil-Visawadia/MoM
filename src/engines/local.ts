@@ -2,10 +2,9 @@
 // OpenAI-compatible /chat/completions endpoint (Ollama, llama.cpp, LM Studio, vLLM):
 //   whole-meeting (default): one call with the full transcript + ordered agenda list,
 //     response a JSON array with one {pointer, discussion, decision, responsibility} per item.
-//   per-item (perItem: true): one call per agenda item over its transcript span
-//     (sliceTranscript), response a single JSON object. Short, bounded prompts keep small
-//     models (4-8B on CPU) stable. Unmatched items are marked not-found rather than being
-//     sent the full transcript, preventing cross-topic contamination and OOM pressure.
+//   per-item (perItem: true): one call per agenda item over several independently
+//     retrieved transcript passages, response a single JSON object. The retrieval budget
+//     is bounded per item; the whole transcript is never sent as a fallback.
 // reasoning_effort: "none" is always sent: on Ollama it maps to think:false, so a thinking
 // model (qwen3) cannot spend minutes on a hidden reasoning trace; non-thinking models ignore it.
 import type { AgendaResult, ExtractionEngine, Transcript } from "../types.ts";
@@ -61,7 +60,7 @@ const SYSTEM_ITEM = [
   "",
   "Rules:",
   "- Use only the transcript passage. Never invent names, dates, decisions, or details.",
-  '- "discussion": provide 4-8 concise, information-rich bullet points (encoded as newline-separated "- " lines inside the JSON string). Preserve concrete facts: dates, times, numbers, names, options considered, reasons, proposals, constraints, and follow-up actions. Do not compress a detailed discussion into a generic sentence.',
+  '- "discussion": provide as many concise, information-rich bullet points as the evidence supports (typically 3-6; never invent details to reach a count). Encode them as newline-separated "- " lines inside the JSON string. Preserve concrete facts: dates, times, numbers, names, options considered, reasons, proposals, constraints, and follow-up actions. Do not compress a detailed discussion into a generic sentence.',
   '- "decision": include ONLY a decision explicitly approved, agreed, confirmed, finalized, or resolved in the passage. A suggestion, proposal, recommendation, request, or plan under discussion is NOT a decision; keep it in discussion and return "Not defined" for decision unless acceptance is explicit.',
   "- \"responsibility\": the single person's name explicitly assigned as the owner of the follow-up. Never a list of people, never a task description.",
   "- The input may contain multiple non-contiguous transcript excerpts. Use relevant evidence from ALL excerpts, but include ONLY material about the named agenda item.",
@@ -256,7 +255,9 @@ export class LocalEngine implements ExtractionEngine {
     agenda: string[],
     signal?: AbortSignal,
   ): Promise<AgendaResult[]> {
-    const maxTokens = this.opts.maxTokensItem ?? 768;
+    // 384 tokens was truncating detailed agenda discussions. Enforce a 768-token
+    // floor while still allowing callers to request a larger completion budget.
+    const maxTokens = Math.max(768, this.opts.maxTokensItem ?? 768);
     const maxPassageChars = Math.max(1000, this.opts.maxPassageChars ?? 9000);
     const out: AgendaResult[] = [];
     for (let i = 0; i < agenda.length; i++) {
