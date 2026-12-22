@@ -217,6 +217,9 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
   }
   if (profile.primary.includes("harvard")) return primaryHits >= 2;
   if (profile.primary.includes("convocation")) return primaryHits >= 1 && aliasHits >= 1;
+  if (profile.primary.includes("literacy")) {
+    return scored.primaryMatched.includes("literacy") || scored.aliasMatched.some((term) => term === "training" || term === "awareness");
+  }
   if (profile.primary.includes("industry")) return primaryHits >= 1 && (aliasHits >= 1 || primaryHits >= 2);
   if (profile.primary.includes("accolades")) return primaryHits >= 2;
   if (profile.primary.includes("alumni") && profile.owners.includes("priya")) {
@@ -277,10 +280,20 @@ export function retrieveTranscriptPassages(
     .filter((other) => other.primary.length > 0);
   const transitionCue = /\b(other than that|next item|next, one more|another item|another thing|quickly close|let's quickly close|let us quickly close|that brings me to|moving on to the next|let's move to the next)\b/i;
   const isOtherAgendaAt = (start: number): boolean => {
-    if (transitionCue.test(cues[start]?.text ?? "")) return true;
+    const currentText = cues[start]?.text ?? "";
+    if (transitionCue.test(currentText)) return true;
     if (!otherProfiles.length) return false;
-    const text = cues.slice(start, Math.min(cues.length, start + 3)).map((cue) => cue.text).join(" ");
-    return otherProfiles.some((other) => hasEnoughEvidence(other, scoreWindow(text, other)));
+    return otherProfiles.some((other) => {
+      const current = scoreWindow(currentText, other);
+      if (hasEnoughEvidence(other, current)) return true;
+      // A topic can start with an agenda-specific cue and complete its identifying
+      // phrase in the next cue. Only look ahead when this cue already has an anchor,
+      // so a later unrelated topic cannot truncate the current passage prematurely.
+      const hasAnchor = current.primaryMatched.length + current.aliasMatched.length + current.ownerMatched.length > 0;
+      if (!hasAnchor) return false;
+      const nextText = cues.slice(start, Math.min(cues.length, start + 2)).map((cue) => cue.text).join(" ");
+      return hasEnoughEvidence(other, scoreWindow(nextText, other));
+    });
   };
   const windowSize = Math.min(cues.length, Math.max(3, opts.window ?? 3));
   const maxPassages = Math.max(1, Math.min(6, opts.maxPassages ?? 4));
