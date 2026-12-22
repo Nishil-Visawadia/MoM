@@ -191,8 +191,9 @@ export function retrieveTranscriptPassages(
   for (const candidate of candidates) {
     const overlaps = selected.some((picked) => {
       const intersection = Math.max(0, Math.min(candidate.end, picked.end) - Math.max(candidate.start, picked.start));
-      const shorter = Math.min(candidate.end - candidate.start, picked.end - picked.start);
-      return shorter > 0 && intersection / shorter >= 0.5;
+      // Sliding windows that share even one cue are alternate views of the same
+      // local evidence, not separate mentions of the agenda item.
+      return intersection > 0;
     });
     if (!overlaps) selected.push(candidate);
     if (selected.length >= maxPassages) break;
@@ -201,7 +202,7 @@ export function retrieveTranscriptPassages(
   // Add a little surrounding context after ranking, then merge excerpts that are
   // part of the same continuous discussion. This gives the model complete sentences
   // without turning one topic into a transcript-wide fallback.
-  const context = Math.max(1, Math.min(3, opts.window ?? 3));
+  const context = 1;
   const expanded = selected
     .map((item) => ({
       ...item,
@@ -212,7 +213,7 @@ export function retrieveTranscriptPassages(
   const merged: RetrievedPassage[] = [];
   for (const item of expanded) {
     const previous = merged[merged.length - 1];
-    if (previous && item.start <= previous.end + 2) {
+    if (previous && item.start <= previous.end) {
       previous.end = Math.max(previous.end, item.end);
       previous.score = Math.max(previous.score, item.score);
       previous.matchedTerms = [...new Set([...previous.matchedTerms, ...item.matchedTerms])];
