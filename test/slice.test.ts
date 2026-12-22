@@ -134,3 +134,18 @@ test("multi-passage retrieval accepts distinctive short programme acronyms", () 
   const passages = retrieveTranscriptPassages(cues, "GDPI (APG)");
   assert.ok(passages.length > 0, "GDPI must count as a distinctive agenda keyword");
 });
+
+
+test("Other Agenda captures substantive remarks after the meeting explicitly closes", () => {
+  const cues = cuesOf([
+    "The final scheduled agenda item was completed.",
+    "That's all. Thank you very much.",
+    "The WeBiz team and people who received the email should stay back for a short interaction.",
+    "Knowledge sharing and plan coverage were mentioned for the next meeting.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Other Agenda");
+  assert.equal(passages.length, 1);
+  const text = cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" ");
+  assert.match(text, /stay back for a short interaction/i);
+  assert.match(text, /knowledge sharing/i);
+});
