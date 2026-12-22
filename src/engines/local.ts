@@ -3,9 +3,9 @@
 //   whole-meeting (default): one call with the full transcript + ordered agenda list,
 //     response a JSON array with one {pointer, discussion, decision, responsibility} per item.
 //   per-item (perItem: true): one call per agenda item over its transcript span
-//     (sliceTranscript), response a single JSON object. Short prompts keep small models
-//     (4-8B on CPU) fast and reliable — the production-recommended mode. An item the slicer
-//     cannot locate falls back to a compacted (stride-downsampled) full transcript.
+//     (sliceTranscript), response a single JSON object. Short, bounded prompts keep small
+//     models (4-8B on CPU) stable. Unmatched items are marked not-found rather than being
+//     sent the full transcript, preventing cross-topic contamination and OOM pressure.
 // reasoning_effort: "none" is always sent: on Ollama it maps to think:false, so a thinking
 // model (qwen3) cannot spend minutes on a hidden reasoning trace; non-thinking models ignore it.
 import type { AgendaResult, ExtractionEngine, Transcript } from "../types.ts";
