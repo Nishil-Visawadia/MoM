@@ -28,7 +28,10 @@ export interface Span {
 
 /** Distive keyword tokens for an agenda title, in order, deduped. */
 export function keywordsFor(title: string): string[] {
-  const toks = tokenize(title).filter((w) => w.length >= 2 && !STOPWORDS.has(w));
+  const generic = new Set(["upcoming", "meeting", "batch", "year", "update", "updates", "new", "other", "agenda"]);
+  const toks = tokenize(title).filter(
+    (w) => w.length >= 2 && !/^\\d+$/.test(w) && !STOPWORDS.has(w) && !generic.has(w),
+  );
   const seen = new Set<string>();
   const out: string[] = [];
   for (const w of toks) {
@@ -82,7 +85,11 @@ export function sliceTranscript(cues: Cue[], titles: string[], opts: SliceOpts =
       pointer: pk.pointer,
       start,
       end,
-      found: pk.peakScore >= minFound,
+      // Long ERP titles often contain dates, initials and programme codes.
+      // Requiring 40% of every token makes genuine agenda items impossible to
+      // locate. For long titles require at least two meaningful keyword hits;
+      // short titles retain the configured ratio to avoid weak matches.
+      found: pk.peakScore >= Math.min(minFound, 2 / Math.max(1, keywordsFor(pk.pointer).length)),
       peakCue: pk.peakCue,
       peakScore: pk.peakScore,
     };
