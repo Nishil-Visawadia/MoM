@@ -226,9 +226,8 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
   if (profile.primary.length === 1) return primaryHits >= 1 || aliasHits >= 2;
   if (primaryHits >= 2) return true;
   if (primaryHits >= 1 && (aliasHits >= 1 || ownerHits >= 1)) return true;
-  if (primaryHits === 0 && aliasHits >= 2) return true;
-  if (primaryHits === 0 && ownerHits >= 1 && aliasHits >= 1) return true;
   if ((profile.primary.includes("welcome") || profile.primary.includes("joinee")) && aliasHits >= 2) return true;
+  if (profile.primary.includes("unwanted") && aliasHits >= 2) return true;
   return false;
 }
 
