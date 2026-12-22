@@ -225,7 +225,7 @@ test("per-item mode skips unmatched agenda items instead of sending the full tra
 test("per-item mode: a single call failing degrades only that row", async () => {
   const { calls, fetchImpl } = capturingCalls((_b, i) => (i === 0 ? {} : itemObj({ discussion: "ok", decision: "Not defined", responsibility: "Not defined" })));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  const res = await engine.extract(T, ["A", "B"]);
+  const res = await engine.extract(T, ["GDPI (APG)", "Process owners"]);
   assert.ok(res[0].error, "failing item carries an error");
   assert.equal(res[1].discussion, "ok", "next item still processed");
   assert.equal(calls.length, 2);
@@ -236,7 +236,7 @@ test("per-item mode accepts a single-element array response", async () => {
     choices: [{ message: { content: JSON.stringify([{ discussion: "d", decision: "Not defined", responsibility: "Not defined" }]) } }],
   }));
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
-  const res = await engine.extract(T, ["A"]);
+  const res = await engine.extract(T, ["GDPI (APG)"]);
   assert.equal(res[0].discussion, "d");
 });
 
