@@ -154,7 +154,8 @@ function retrievalProfile(title: string): RetrievalProfile {
   for (const term of primary) {
     for (const alias of TERM_ALIASES[term] ?? []) {
       for (const token of tokenize(alias)) {
-        if (token.length >= 3 && !STOPWORDS.has(token) && !weakAliases.has(token) && !primary.includes(token)) aliases.add(token);
+        const duplicatesCore = primary.some((core) => core === token || (core.length >= 5 && token.length >= 5 && editDistanceAtMostOne(core, token)));
+        if (token.length >= 3 && !STOPWORDS.has(token) && !weakAliases.has(token) && !duplicatesCore) aliases.add(token);
       }
     }
   }
@@ -215,6 +216,9 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
       : false;
   }
   if (profile.primary.includes("harvard")) return primaryHits >= 2;
+  if (profile.primary.includes("convocation")) return primaryHits >= 1 && aliasHits >= 1;
+  if (profile.primary.includes("industry")) return primaryHits >= 1 && (aliasHits >= 1 || primaryHits >= 2);
+  if (profile.primary.includes("accolades")) return primaryHits >= 2;
   if (profile.primary.includes("sensitization")) {
     return ownerHits >= 1 && (primaryHits >= 1 || aliasHits >= 1);
   }
@@ -224,7 +228,7 @@ function hasEnoughEvidence(profile: RetrievalProfile, scored: ReturnType<typeof 
   if (primaryHits >= 1 && (aliasHits >= 1 || ownerHits >= 1)) return true;
   if (primaryHits === 0 && aliasHits >= 2) return true;
   if (primaryHits === 0 && ownerHits >= 1 && aliasHits >= 1) return true;
-  if ((profile.primary.includes("welcome") || profile.primary.includes("joinee")) && aliasHits >= 1) return true;
+  if ((profile.primary.includes("welcome") || profile.primary.includes("joinee")) && aliasHits >= 2) return true;
   return false;
 }
 
