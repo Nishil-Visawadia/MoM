@@ -274,12 +274,19 @@ export class LocalEngine implements ExtractionEngine {
         continue;
       }
 
-      // Keep a fixed local neighbourhood around the best keyword match.
-      // Midpoint spans can be huge or overlap when agenda peaks are duplicated.
-      const selected = transcript.cues.slice(
-        Math.max(0, span.peakCue - 8),
-        Math.min(transcript.cues.length, span.peakCue + 17),
-      );
+      // Preserve the slicer's agenda boundary, but cap unusually broad spans.
+      // This prevents adjacent agenda items from leaking into one another.
+      let start = span.start;
+      let end = span.end;
+      if (end - start > 25) {
+        start = Math.max(start, span.peakCue - 8);
+        end = Math.min(end, span.peakCue + 17);
+      }
+      if (end <= start) {
+        start = Math.max(0, span.peakCue - 2);
+        end = Math.min(transcript.cues.length, span.peakCue + 3);
+      }
+      const selected = transcript.cues.slice(start, end);
       const passage = boundedPassage(selected, maxPassageChars);
       if (!passage.trim()) {
         out.push(nd(agenda[i], "The located transcript passage was empty.", false));
