@@ -189,7 +189,7 @@ test("per-item mode makes one call per agenda item, each with only that item's s
       ? itemObj({ discussion: "GDPI discussed.", decision: "Owners to be identified.", responsibility: "Dr. Arjun Ghatule" })
       : itemObj({ discussion: "Board meeting scheduled.", decision: "Meeting date fixed.", responsibility: "Vandana" }),
   );
-  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, maxTokensItem: 384, fetchImpl });
   const res = await engine.extract(T2, ["GDPI (APG)", "PGDM Advisory Board Meeting"]);
 
   assert.equal(calls.length, 2);
@@ -203,12 +203,12 @@ test("per-item mode makes one call per agenda item, each with only that item's s
   assert.ok(!user1.includes("GDPI process"), "item 1 must not see item 0's span");
 
   assert.equal(res.length, 2);
-  assert.equal(res[0].responsibility, NOT_DEFINED, "do not borrow a responsibility from outside the GDPI passage");
+  assert.equal(res[0].responsibility, "Dr. Arjun Ghatule", "the explicit assignment in the bounded GDPI context should be retained");
   assert.equal(res[1].decision, "Meeting date fixed.");
-  assert.equal(res[0].spanStartSec, 0);
+  assert.equal(res[0].spanStartSec, 0, "timestamp includes the bounded context immediately before the evidence cue");
   assert.equal(res[1].located, true);
   // per-item completion budget and thinking off are both sent
-  assert.equal(calls[0].body.max_tokens, 512);
+  assert.equal(calls[0].body.max_tokens, 768);
   assert.equal(calls[0].body.reasoning_effort, "none");
 });
 
@@ -264,4 +264,59 @@ test("per-item mode validates responsibility against the agenda passage", async 
   const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
   const res = await engine.extract(T, ["GDPI (APG)"]);
   assert.equal(res[0].responsibility, NOT_DEFINED, "a name not present in this agenda passage is not an owner");
+});
+
+
+test("per-item mode combines separate relevant transcript excerpts without sending the whole meeting", async () => {
+  const transcript: Transcript = {
+    cues: [
+      { index: 1, start: 0, end: 8, text: "The Harvard cost study was introduced for review." },
+      { index: 2, start: 8, end: 16, text: "The team compared the cost assumptions and methodology." },
+      { index: 3, start: 16, end: 24, text: "We will now move to the alumni engagement update." },
+      { index: 4, start: 24, end: 32, text: "The alumni team shared its progress with students." },
+      { index: 5, start: 32, end: 40, text: "A separate point was raised about classroom schedules." },
+      { index: 6, start: 40, end: 48, text: "Returning to the Harvard study, revised costing assumptions were reviewed." },
+      { index: 7, start: 48, end: 56, text: "The Harvard analysis needs one more comparison before it is finalised." },
+      { index: 8, start: 56, end: 64, text: "The next item concerns the language laboratory." },
+    ],
+    durationSec: 64,
+  };
+  const { calls, fetchImpl } = capturingCalls(() => itemObj({
+    discussion: "The Harvard cost study was reviewed.\\n- The assumptions and methodology were compared.\\n- Revised costing assumptions require one further comparison.",
+    decision: "Not defined",
+    responsibility: "Not defined",
+  }));
+  const engine = new LocalEngine({ endpoint: "http://x/v1", model: "m", perItem: true, fetchImpl });
+  const result = await engine.extract(transcript, ["Harvard Cost Study Meeting", "Language Lab"]);
+  assert.equal(calls.length, 2);
+  const prompt = (calls[0].body.messages as { content: string }[])[1].content;
+  assert.match(prompt, /introduced for review/i);
+  assert.match(prompt, /revised costing assumptions/i);
+  assert.doesNotMatch(prompt, /language laboratory/i, "unrelated topics must not be included");
+  assert.equal(result[0].located, true);
+  assert.equal(result[0].discussion.toLowerCase().includes("revised costing"), true);
+});
+
+
+test("accepts explicit taking-charge language for a named action owner", async () => {
+  const transcript: Transcript = {
+    cues: [
+      { index: 1, start: 0, end: 8, text: "The language lab was discussed." },
+      { index: 2, start: 8, end: 16, text: "Dr Shamali and Clinton are taking charge of setting it up." },
+      { index: 3, start: 16, end: 24, text: "The equipment list will be prepared next week." },
+    ],
+    durationSec: 24,
+  };
+  const engine = new LocalEngine({
+    endpoint: "http://x/v1",
+    model: "m",
+    perItem: true,
+    fetchImpl: fakeFetch(itemObj({
+      discussion: "The language lab setup was discussed.",
+      decision: "Not defined",
+      responsibility: "Shamali",
+    })),
+  });
+  const result = await engine.extract(transcript, ["Language Lab (Shamali, Clinton)"]);
+  assert.equal(result[0].responsibility, "Shamali");
 });

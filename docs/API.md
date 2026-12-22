@@ -193,10 +193,11 @@ for (const row of body.agenda) {
 - This is a CPU-only local-model workload. Processing time depends on transcript size,
   model, context length, and the number of agenda items. Benchmark on your actual meeting
   data; do not assume a fixed 3–6 minute service level.
-- The local engine processes one agenda item at a time. It sends only a bounded,
-  relevant transcript passage (up to the configured `maxPassageChars`) and skips an item
-  when no relevant passage can be located. It does not fall back to sending the entire
-  meeting for every unmatched agenda item.
+- The local engine processes one agenda item at a time. For each item it searches the
+  full transcript independently and sends up to four relevant, non-overlapping excerpts
+  within the configured `maxPassageChars` budget. This supports topics that resume later
+  without assigning exclusive spans by agenda order or sending the entire meeting as a
+  fallback. An item is marked not found only when no sufficiently relevant evidence exists.
 - For a 16 GB CPU-only host, use the documented 8K context / one parallel request profile
   in [LOCAL-OLLAMA.md](LOCAL-OLLAMA.md). A 32K context can exhaust RAM through model and
   KV-cache allocations; monitor `journalctl -u ollama` for OOM kills.

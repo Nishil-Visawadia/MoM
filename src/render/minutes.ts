@@ -20,7 +20,7 @@ export function escapeHtml(s: string): string {
 }
 
 function fieldLine(label: string, value: string): string {
-  const shown = escapeHtml(value && value.trim() ? value : NOT_DEFINED);
+  const shown = escapeHtml(value && value.trim() ? value : NOT_DEFINED).replace(/\r?\n/g, "<br>");
   return `<p><strong>${label}</strong> ${shown}</p>`;
 }
 

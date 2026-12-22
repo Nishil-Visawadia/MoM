@@ -164,7 +164,7 @@ meeting.
 
 The task — three short fields from a transcript as strict JSON, without inventing names —
 does **not** need a frontier model. The local engine runs in **per-item mode**
-(`local.perItem: true`): one short call per agenda item over its located transcript span
+(`local.perItem: true`): one bounded call per agenda item over up to four independently retrieved transcript excerpts
 (~1–3k tokens in, ~150 out), so even a 4–8B model on a CPU box stays fast, and the 8k
 context window is the whole KV budget. The server always sends `reasoning_effort: "none"`,
 so a qwen3 model's thinking mode never runs (on a CPU host that hidden trace is where tens
@@ -196,13 +196,13 @@ carry the owner in a trailing `(Name)`; lifting it there is the grounded follow-
 | `engine` | `local` | `extractive` or `local` |
 | `inputDir` / `outputDir` | `.` / `out` | CLI meeting folders / JSON output |
 | `extractive.discussionMaxCues` | `4` | max cues in an extractive discussion |
-| `slice.threshold` / `.window` | `0.4` / `3` | span-locating tuning (extractive; also the local per-item spans) |
+| `slice.threshold` / `.window` | `0.4` / `3` | extractive span tuning; local LLM retrieval uses independent multi-passage evidence matching |
 | `local.endpoint` | — | base URL of the `/chat/completions` server |
 | `local.model` | — | model name the server expects |
 | `local.temperature` | `0` | sampling temperature |
-| `local.perItem` | `false` | one LLM call per agenda item over its transcript span — **recommended** for 4–8B models on CPU hosts; not-located items fall back to a compacted full transcript |
+| `local.perItem` | `false` | one LLM call per agenda item over up to four bounded, independently retrieved excerpts — **recommended** for 4–8B models on CPU hosts; unmatched items are marked not found rather than sending the full transcript |
 | `local.maxTokens` | `8192` | completion budget, whole-meeting mode (raise for reasoning models) |
-| `local.maxTokensItem` | `512` | completion budget per call in per-item mode |
+| `local.maxTokensItem` | `768` | completion budget per call in per-item mode (the engine enforces a 768-token minimum for detailed minutes) |
 | `local.timeoutMs` | `300000` | per-request timeout (per call in per-item mode) |
 | `local.apiKey` | — | bearer key for the model server (Ollama's `OLLAMA_API_KEY`) |
 | `server.apiKeys` | `[]` | accepted `X-API-Key` values (a list, for rotation) |
@@ -230,7 +230,7 @@ src/minutes.ts  the minutes API contract, independent of HTTP: the v1 envelope +
                 sees agenda shapes)
 src/
   vtt.ts        parse WebVTT -> cues (timing, speaker, text)
-  slice.ts      map each agenda title -> transcript span (keyword peak + Voronoi carve)
+  slice.ts      extractive span mapping + independent multi-passage local-LLM retrieval
   engines/
     extractive  tier 1: frequency summary + decision markers + responsibility heuristics
     local       tier 2: local LLM via an OpenAI-compatible /chat/completions endpoint

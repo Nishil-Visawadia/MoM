@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keywordsFor, sliceTranscript } from "../src/slice.ts";
+import { keywordsFor, retrieveTranscriptPassages, sliceTranscript } from "../src/slice.ts";
 import type { Cue } from "../src/types.ts";
 
 function cuesOf(texts: string[]): Cue[] {
@@ -63,4 +63,89 @@ test("sliceTranscript locates long ERP agenda titles without requiring 40 percen
     "Certificate Distribution Ceremony at Shirdi- (PGPTM)- Batch II (24/11/2026) RA",
   ], { minFound: 0.4, window: 3 });
   assert.equal(spans[0].found, true);
+});
+
+
+test("multi-passage retrieval finds the same agenda topic in separate parts of the transcript", () => {
+  const cues = cuesOf([
+    "The Harvard cost study was introduced for review.",
+    "The team compared the cost assumptions and methodology.",
+    "The Alumni Insights session was next on the agenda.",
+    "Alumni shared their progress with students.",
+    "The classroom incident review began.",
+    "Returning to the Harvard study, revised costing assumptions were reviewed.",
+    "The Harvard analysis needs one more comparison before it is finalised.",
+    "The Language Lab was the next item.",
+    "The language lab will use digital tools for communication practice.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Harvard Cost Study Meeting", {}, [
+    "Harvard Cost Study Meeting",
+    "Alumni Insights",
+    "Unwanted Events in Class",
+    "Language Lab",
+  ]);
+  assert.ok(passages.length >= 2, "both non-contiguous discussions should be retrieved");
+  const retrievedText = passages.map((p) => cues.slice(p.start, p.end).map((x) => x.text).join(" ")).join(" ");
+  assert.match(retrievedText, /introduced for review/i);
+  assert.match(retrievedText, /revised costing assumptions/i);
+  assert.doesNotMatch(retrievedText, /Alumni Insights session/i, "the intervening agenda should not be copied");
+  assert.doesNotMatch(retrievedText, /Language Lab was the next item/i, "the following agenda should not be copied");
+});
+
+test("multi-passage retrieval recognises common agenda wording variants", () => {
+  const cues = cuesOf([
+    "The graduation ceremony for the outgoing batch was announced, and 606 students registered.",
+    "The date will be coordinated with the academic office.",
+    "The placement report was presented.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Upcoming Convocation 2026 batch 2024-2026");
+  assert.ok(passages.length > 0, "graduation wording should match a convocation agenda");
+  assert.match(cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" "), /graduation ceremony/i);
+});
+
+test("multi-passage retrieval returns no evidence for a genuinely unrelated agenda", () => {
+  const cues = cuesOf([
+    "The language laboratory was discussed.",
+    "Faculty members reviewed the placement report.",
+  ]);
+  assert.deepEqual(retrieveTranscriptPassages(cues, "Zebra Migration Project"), []);
+});
+
+
+test("Other Agenda is retrieved only when an explicit closing marker exists", () => {
+  const cues = cuesOf([
+    "The placement update was completed.",
+    "Any other business before we close?",
+    "A faculty member raised one additional point about the timetable.",
+    "The meeting was adjourned.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Other Agenda");
+  assert.equal(passages.length, 1);
+  assert.match(cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" "), /Any other business/i);
+  assert.deepEqual(retrieveTranscriptPassages(cuesOf(["The placement update was completed."]), "Other Agenda"), []);
+});
+
+
+test("multi-passage retrieval accepts distinctive short programme acronyms", () => {
+  const cues = cuesOf([
+    "The GDPI process and external panel requirements were reviewed.",
+    "Panel owners will be identified before the next cycle.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "GDPI (APG)");
+  assert.ok(passages.length > 0, "GDPI must count as a distinctive agenda keyword");
+});
+
+
+test("Other Agenda captures substantive remarks after the meeting explicitly closes", () => {
+  const cues = cuesOf([
+    "The final scheduled agenda item was completed.",
+    "That's all. Thank you very much.",
+    "The WeBiz team and people who received the email should stay back for a short interaction.",
+    "Knowledge sharing and plan coverage were mentioned for the next meeting.",
+  ]);
+  const passages = retrieveTranscriptPassages(cues, "Other Agenda");
+  assert.equal(passages.length, 1);
+  const text = cues.slice(passages[0].start, passages[0].end).map((x) => x.text).join(" ");
+  assert.match(text, /stay back for a short interaction/i);
+  assert.match(text, /knowledge sharing/i);
 });

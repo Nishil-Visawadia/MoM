@@ -37,3 +37,17 @@ test("renderMinutesDoc HTML-escapes extracted text", () => {
   assert.match(doc, /A &amp; B/);
   assert.match(doc, /x &lt; y &gt; z/);
 });
+
+
+test("renderMinutesDoc preserves separate discussion bullets as HTML line breaks", () => {
+  const doc = renderMinutesDoc({
+    ...M,
+    agenda: [{
+      pointer: "AI Literacy",
+      discussion: "- Training for non-teaching staff.\n- Teaching staff session on 14 December.",
+      decision: "Not defined",
+      responsibility: "Not defined",
+    }],
+  });
+  assert.match(doc, /Training for non-teaching staff\.<br>- Teaching staff session on 14 December\./);
+});
